@@ -1,0 +1,19 @@
+# 研究资料、抓包/反编译缓存、临时测试桩（仅本地分析用，非模块源码）
+_research/
+
+# 构建缓存与网络下载的二进制（体积超过 GitHub 单文件 100MB 限制）
+build_cache/
+module/bin/magpie
+
+# 打包产物（请从 GitHub Release 或本地 dist/ 获取）
+dist/
+
+# 工作区日志
+.workbuddy/
+
+# 临时与系统文件
+__pycache__/
+*.pyc
+*.pyo
+Thumbs.db
+.DS_Store

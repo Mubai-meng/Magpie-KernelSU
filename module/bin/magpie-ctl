@@ -1,0 +1,1940 @@
+#!/system/bin/sh
+# magpie-ctl — Magpie 便捷模块控制脚本
+# 适用：Baka-SU / KernelSU（action.sh + WebUI）/ Magisk（action.sh）
+# 数据目录：/data/adb/magpie（模块升级不会丢失配置，卸载时仅移除内核二进制与运行目录）
+
+DATA_DIR="/data/adb/magpie"
+BIN="$DATA_DIR/magpie"
+BIN_PREV="$DATA_DIR/magpie.prev"
+CONF_DIR="$DATA_DIR/conf"
+CONF="$CONF_DIR/module.conf"
+RUN_DIR="$DATA_DIR/run"
+LOG_DIR="$DATA_DIR/logs"
+LOG="$LOG_DIR/magpie.log"
+PIDFILE="$RUN_DIR/magpie.pid"
+URLFILE="$RUN_DIR/url"
+ERRFILE="$RUN_DIR/error.txt"
+PROGRESS="$RUN_DIR/progress"
+BACKUP_DIR="$DATA_DIR/backups"
+TMP_DIR="$DATA_DIR/tmp"
+HOME_DIR="$DATA_DIR/home"
+PORTABLE_DATA="$DATA_DIR/data"
+VERSION_FILE="$RUN_DIR/version"
+LATEST_JSON="$RUN_DIR/latest.json"
+LAST_CHECK="$RUN_DIR/last_check"
+LOCK_DIR="$RUN_DIR/update.lock"
+UPD_PID="$RUN_DIR/update.pid"
+ACTION_FILE="$RUN_DIR/action"
+CHECK_OUT="$RUN_DIR/check.out"
+CHECK_DONE="$RUN_DIR/check.done"
+CHECK_PID="$RUN_DIR/check.pid"
+CHECK_START="$RUN_DIR/check.start"
+ASSET_NAME="magpie-cli-android-arm64"
+REPO="yetone/magpie"
+API_LATEST="https://api.github.com/repos/$REPO/releases/latest"
+REPO_LATEST="https://github.com/$REPO/releases/latest"
+DEFAULT_PORT=3430
+MODULE_DIR="${MODDIR:-/data/adb/modules/magpie_ksu}"
+# 脚本自身所在模块目录优先：安装阶段 MODPATH 指向 /data/adb/modules_update/<id>，
+# 此时 /data/adb/modules/<id> 还是旧版本或不存在，按脚本位置定位才能找到内置内核
+case "$0" in
+  /*)
+    _sd_dir=$(cd "${0%/*}/.." 2>/dev/null && pwd)
+    if [ -n "$_sd_dir" ] && [ -f "$_sd_dir/module.prop" ]; then
+      MODULE_DIR="$_sd_dir"
+    fi
+    ;;
+esac
+
+PATH="${PATH:-/system/bin}"
+for d in /data/adb/ksu/bin /data/adb/magisk /data/adb/ap/bin /system/bin /system/xbin /vendor/bin /product/bin; do
+  case ":$PATH:" in
+    *":$d:"*) ;;
+    *) [ -d "$d" ] && PATH="$PATH:$d" ;;
+  esac
+done
+export PATH
+
+# ---------- 基础函数 ----------
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+file_size() {
+  s=$(stat -c %s "$1" 2>/dev/null)
+  case "$s" in ''|*[!0-9]*) s=0 ;; esac
+  printf '%s\n' "$s"
+}
+
+strip_ansi() {
+  esc=$(printf '\033')
+  sed "s/${esc}\[[0-9;]*[A-Za-z]//g"
+}
+
+fmt_ver() {
+  case "$1" in
+    '') printf -- '-' ;;
+    v*) printf '%s' "$1" ;;
+    *) printf 'v%s' "$1" ;;
+  esac
+}
+
+# 取第一行第二个空白分隔字段（替代 awk '{print $2}'，避免依赖 awk）
+second_field() {
+  sed -n '1s/^[[:space:]]*[^[:space:]]*[[:space:]]*\([^[:space:]]*\).*$/\1/p'
+}
+
+fmt_size() {
+  b="$1"
+  case "$b" in ''|*[!0-9]*) b=0 ;; esac
+  while [ "${b#0}" != "$b" ] && [ "$b" != "0" ]; do b="${b#0}"; done
+  # 纯 shell 计算，不依赖 awk（部分设备的 root 环境没有 awk）
+  if [ "$b" -ge 1048576 ]; then
+    fs_i=$((b / 1048576))
+    fs_f=$(( (b % 1048576) * 10 / 1048576 ))
+    printf '%s.%s MB' "$fs_i" "$fs_f"
+  elif [ "$b" -ge 1024 ]; then
+    fs_i=$((b / 1024))
+    fs_f=$(( (b % 1024) * 10 / 1024 ))
+    printf '%s.%s KB' "$fs_i" "$fs_f"
+  else
+    printf '%s B' "$b"
+  fi
+}
+
+ensure_dirs() {
+  mkdir -p "$CONF_DIR" "$RUN_DIR" "$LOG_DIR" "$BACKUP_DIR" "$TMP_DIR" "$HOME_DIR" \
+    "$PORTABLE_DATA" "$HOME_DIR/.config" "$HOME_DIR/.cache" "$HOME_DIR/.local/share" "$HOME_DIR/.local/state" 2>/dev/null
+  chmod 700 "$DATA_DIR" "$CONF_DIR" "$RUN_DIR" "$BACKUP_DIR" "$TMP_DIR" "$HOME_DIR" 2>/dev/null
+  chmod 755 "$LOG_DIR" "$PORTABLE_DATA" 2>/dev/null
+  [ -f "$LOG" ] || : > "$LOG"
+  chmod 600 "$LOG" 2>/dev/null
+}
+
+new_key() {
+  k=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n\r')
+  case "$k" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) k="$(date +%s 2>/dev/null)$$$(date +%N 2>/dev/null)" ; k=$(printf '%s' "$k" | sha256sum 2>/dev/null | cut -c1-32) ;;
+  esac
+  [ -n "$k" ] || k="magpie00000000000000000000000000"
+  printf '%s' "$k"
+}
+
+write_default_conf() {
+  old_umask=$(umask)
+  umask 077
+  {
+    echo "AUTOSTART=1"
+    echo "AUTO_UPDATE=0"
+    echo "PAGE_PORT=$DEFAULT_PORT"
+    echo "GH_MIRROR="
+    echo "WEB_KEY=$(new_key)"
+    echo "BACKUP_KEY=$(new_key)"
+    echo "BACKUP_KEEP=5"
+  } > "$CONF"
+  chmod 600 "$CONF" 2>/dev/null
+  umask "$old_umask"
+}
+
+load_conf() {
+  AUTOSTART=1
+  AUTO_UPDATE=0
+  PAGE_PORT=$DEFAULT_PORT
+  GH_MIRROR=""
+  WEB_KEY=""
+  BACKUP_KEY=""
+  BACKUP_KEEP=5
+  [ -f "$CONF" ] && . "$CONF" 2>/dev/null
+  case "$PAGE_PORT" in ''|*[!0-9]*) PAGE_PORT=$DEFAULT_PORT ;; esac
+  if [ "$PAGE_PORT" -lt 1024 ] || [ "$PAGE_PORT" -gt 65535 ]; then
+    PAGE_PORT=$DEFAULT_PORT
+  fi
+  case "$BACKUP_KEEP" in ''|*[!0-9]*) BACKUP_KEEP=5 ;; esac
+  [ "$AUTOSTART" = "1" ] || AUTOSTART=0
+  [ "$AUTO_UPDATE" = "1" ] || AUTO_UPDATE=0
+  GH_MIRROR=$(printf '%s' "$GH_MIRROR" | tr -d ' \t\r\n')
+  case "$GH_MIRROR" in
+    '') ;;
+    http://*|https://*) ;;
+    *://*) GH_MIRROR="" ;;
+    *) GH_MIRROR="https://$GH_MIRROR" ;;
+  esac
+  case "$GH_MIRROR" in
+    *[!A-Za-z0-9:/._~%-]*) GH_MIRROR="" ;;
+  esac
+  case "$GH_MIRROR" in
+    */) ;;
+    ?*) GH_MIRROR="${GH_MIRROR}/" ;;
+  esac
+}
+
+ensure_conf() {
+  ensure_dirs
+  [ -f "$CONF" ] || write_default_conf
+  changed=0
+  for key in AUTOSTART AUTO_UPDATE PAGE_PORT GH_MIRROR WEB_KEY BACKUP_KEY BACKUP_KEEP; do
+    if ! grep -q "^${key}=" "$CONF" 2>/dev/null; then
+      case "$key" in
+        AUTOSTART) printf 'AUTOSTART=1\n' >> "$CONF" ;;
+        AUTO_UPDATE) printf 'AUTO_UPDATE=0\n' >> "$CONF" ;;
+        PAGE_PORT) printf 'PAGE_PORT=%s\n' "$DEFAULT_PORT" >> "$CONF" ;;
+        GH_MIRROR) printf 'GH_MIRROR=\n' >> "$CONF" ;;
+        WEB_KEY) printf 'WEB_KEY=%s\n' "$(new_key)" >> "$CONF" ;;
+        BACKUP_KEY) printf 'BACKUP_KEY=%s\n' "$(new_key)" >> "$CONF" ;;
+        BACKUP_KEEP) printf 'BACKUP_KEEP=5\n' >> "$CONF" ;;
+      esac
+      changed=1
+    fi
+  done
+  [ "$changed" = "1" ] && chmod 600 "$CONF" 2>/dev/null
+  chmod 600 "$CONF" 2>/dev/null
+  load_conf
+}
+
+set_conf_key() {
+  tk="$1"
+  tv="$2"
+  tfile="$CONF.tmp.$$"
+  # 先删掉同名旧键再追加新值（不依赖 awk）
+  if [ -f "$CONF" ]; then
+    grep -v "^${tk}=" "$CONF" > "$tfile" 2>/dev/null
+  else
+    : > "$tfile" 2>/dev/null
+  fi
+  printf '%s=%s\n' "$tk" "$tv" >> "$tfile"
+  mv -f "$tfile" "$CONF"
+  chmod 600 "$CONF" 2>/dev/null
+}
+
+magpie_env() {
+  HOME="$HOME_DIR"
+  XDG_CONFIG_HOME="$HOME_DIR/.config"
+  XDG_CACHE_HOME="$HOME_DIR/.cache"
+  XDG_DATA_HOME="$HOME_DIR/.local/share"
+  XDG_STATE_HOME="$HOME_DIR/.local/state"
+  TMPDIR="$TMP_DIR"
+  MAGPIE_WEB_KEY="$WEB_KEY"
+  MAGPIE_NO_KEYCHAIN=1
+  NO_COLOR=1
+  TERM=dumb
+  export HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME TMPDIR
+  export MAGPIE_WEB_KEY MAGPIE_NO_KEYCHAIN NO_COLOR TERM
+}
+
+save_error() {
+  printf '%s\n' "$1" > "$ERRFILE" 2>/dev/null
+  chmod 600 "$ERRFILE" 2>/dev/null
+}
+
+clear_error() {
+  rm -f "$ERRFILE" 2>/dev/null
+}
+
+err() {
+  printf '错误：%s\n' "$1"
+  save_error "$1"
+  return 1
+}
+
+write_progress() {
+  printf 'STATE=%s\nMESSAGE=%s\nGOT=%s\nTOTAL=%s\n' "$1" "$2" "${3:-0}" "${4:-0}" > "$PROGRESS.tmp.$$" 2>/dev/null
+  mv -f "$PROGRESS.tmp.$$" "$PROGRESS" 2>/dev/null
+  return 0
+}
+
+log_tail() {
+  [ -f "$LOG" ] || return 0
+  tail -n "${1:-15}" "$LOG" 2>/dev/null | strip_ansi
+}
+
+# ---------- 进程与端口 ----------
+
+all_pids() {
+  if have pidof; then
+    for p in $(pidof magpie 2>/dev/null); do
+      c=$(tr '\000' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+      case "$c" in
+        *"$BIN"*) printf '%s\n' "$p" ;;
+      esac
+    done
+  else
+    for d in /proc/[0-9]*; do
+      [ -r "$d/cmdline" ] || continue
+      c=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null)
+      case "$c" in
+        *"$BIN"*) printf '%s\n' "${d#/proc/}" ;;
+      esac
+    done
+  fi
+}
+
+get_pid() {
+  gp=""
+  if [ -f "$PIDFILE" ]; then
+    gp=$(tr -d ' \r\n' < "$PIDFILE" 2>/dev/null)
+    case "$gp" in ''|*[!0-9]*) gp="" ;; esac
+    if [ -n "$gp" ] && [ -r "/proc/$gp/cmdline" ]; then
+      c=$(tr '\000' ' ' < "/proc/$gp/cmdline" 2>/dev/null)
+      case "$c" in
+        *"$BIN"*) printf '%s\n' "$gp"; return 0 ;;
+      esac
+    fi
+  fi
+  gp=$(all_pids | head -n 1)
+  if [ -n "$gp" ]; then
+    printf '%s\n' "$gp"
+    return 0
+  fi
+  return 1
+}
+
+port_listening() {
+  ph=$(printf '%04X' "$1" 2>/dev/null)
+  if have curl; then
+    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1/" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  if [ -n "$ph" ]; then
+    grep -qi ":${ph} .* 0A " /proc/net/tcp 2>/dev/null && return 0
+    grep -qi ":${ph} .* 0A " /proc/net/tcp6 2>/dev/null && return 0
+  fi
+  return 1
+}
+
+page_url() {
+  printf 'http://127.0.0.1:%s/?k=%s\n' "$PAGE_PORT" "$WEB_KEY"
+}
+
+open_url() {
+  ou="$1"
+  have am || return 1
+  uid=$(am get-current-user 2>/dev/null | tr -d ' \r\n')
+  case "$uid" in ''|*[!0-9]*) uid=0 ;; esac
+  out=$(am start --user "$uid" -a android.intent.action.VIEW -d "$ou" 2>&1)
+  case "$out" in
+    *Error*|*Exception*|*"Permission Denial"*|*"does not exist"*)
+      out=$(am start -a android.intent.action.VIEW -d "$ou" 2>&1)
+      case "$out" in
+        *Error*|*Exception*|*"Permission Denial"*|*"does not exist"*) return 1 ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+
+# ---------- 网络与版本 ----------
+
+fetch_stdout() {
+  if have curl; then
+    curl -fsSL --connect-timeout 6 --max-time 25 -H "User-Agent: magpie-ksu-module" -H "Accept: application/vnd.github+json" "$1"
+  elif have wget; then
+    wget -q -O - "$1" 2>/dev/null
+  elif have busybox; then
+    busybox wget -q -O - "$1" 2>/dev/null
+  else
+    return 127
+  fi
+}
+
+http_download() {
+  if have curl; then
+    curl -fL --connect-timeout 15 --max-time 1800 --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 2 -o "$2" "$1"
+  elif have wget; then
+    wget -q -O "$2" "$1"
+  elif have busybox; then
+    busybox wget -q -O "$2" "$1"
+  else
+    return 127
+  fi
+}
+
+sha256_of() {
+  if have sha256sum; then
+    sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  elif have busybox; then
+    busybox sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+  else
+    printf ''
+  fi
+}
+
+mirror_url() {
+  if [ -n "$GH_MIRROR" ]; then
+    printf '%s%s' "$GH_MIRROR" "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# 通过 releases/latest 的跳转地址解析最新 tag（不依赖 GitHub API）
+fetch_tag_redirect() {
+  have curl || return 1
+  fr_final=$(curl -sSL -o /dev/null --connect-timeout 6 --max-time 20 -w '%{url_effective}' "$1" 2>/dev/null)
+  case "$fr_final" in
+    */releases/tag/*)
+      fr_tag="${fr_final##*/releases/tag/}"
+      fr_tag="${fr_tag%%[?#]*}"
+      case "$fr_tag" in
+        v[0-9]*|[0-9]*) printf '%s' "$fr_tag"; return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
+ver_gt() {
+  vg_a="${1#v}"; vg_a="${vg_a#V}"
+  vg_b="${2#v}"; vg_b="${vg_b#V}"
+  while [ -n "$vg_a" ] || [ -n "$vg_b" ]; do
+    vg_x="${vg_a%%.*}"
+    vg_y="${vg_b%%.*}"
+    case "$vg_a" in *.*) vg_a="${vg_a#*.}" ;; *) vg_a="" ;; esac
+    case "$vg_b" in *.*) vg_b="${vg_b#*.}" ;; *) vg_b="" ;; esac
+    # 去掉非数字后缀（如 -rc1）与前导零，避免被当成八进制
+    vg_x="${vg_x%%[!0-9]*}"
+    vg_y="${vg_y%%[!0-9]*}"
+    while [ "${vg_x#0}" != "$vg_x" ]; do vg_x="${vg_x#0}"; done
+    while [ "${vg_y#0}" != "$vg_y" ]; do vg_y="${vg_y#0}"; done
+    [ -n "$vg_x" ] || vg_x=0
+    [ -n "$vg_y" ] || vg_y=0
+    if [ "$vg_x" -gt "$vg_y" ]; then return 0; fi
+    if [ "$vg_x" -lt "$vg_y" ]; then return 1; fi
+  done
+  return 1
+}
+
+# GitHub API 的 releases/latest 是 50KB+ 的单行 JSON。
+# 不能用 `sed 's/.*"key".*"\([^"]*\)".*/\1/'` 这类带首尾 `.*` 的回溯型正则去解析：
+# Android toybox sed 在这种超长行上会陷入灾难性回溯，进程一直占着 CPU 不返回
+# （v1.1.4 真机就是卡在 latest_tag 的 sed 上，导致 wui status 永不返回、WebUI 整页冻结）。
+# 这里统一改成 去空白 + 字面量匹配，全部是线性扫描，不依赖 awk/sed 的正则回溯。
+
+# 取 JSON 字符串字段（如 tag_name / published_at）的值
+json_str_field() {
+  [ -s "$2" ] || return 1
+  tr -d ' \t\r\n' < "$2" 2>/dev/null \
+    | grep -o "\"$1\":\"[^\"]*\"" 2>/dev/null \
+    | head -n 1 \
+    | cut -d'"' -f4
+}
+
+latest_tag() {
+  json_str_field tag_name "$LATEST_JSON"
+}
+
+latest_published() {
+  json_str_field published_at "$LATEST_JSON"
+}
+
+latest_asset_url() {
+  [ -s "$LATEST_JSON" ] || return 1
+  tr -d ' \t\r\n' < "$LATEST_JSON" 2>/dev/null \
+    | grep -o "\"browser_download_url\":\"[^\"]*${ASSET_NAME}\"" 2>/dev/null \
+    | head -n 1 | cut -d'"' -f4
+}
+
+latest_asset_size() {
+  [ -s "$LATEST_JSON" ] || return 1
+  # 按逗号拆成一行一个字段，定位到目标资产的 "name" 行，再往后取第一个 "size"
+  # （资产对象里 name 之后紧跟 uploader 子对象，其内部没有 size 字段）
+  tr -d ' \t\r\n' < "$LATEST_JSON" 2>/dev/null \
+    | tr ',' '\n' \
+    | grep -A 40 -F "\"name\":\"${ASSET_NAME}\"" 2>/dev/null \
+    | grep -o '"size":[0-9]*' 2>/dev/null \
+    | head -n 1 | cut -d: -f2
+}
+
+current_version() {
+  cv=""
+  if [ -s "$VERSION_FILE" ]; then
+    cv=$(tr -d ' \r\n' < "$VERSION_FILE" 2>/dev/null)
+  fi
+  if [ -z "$cv" ] && [ -x "$BIN" ] && [ -s "$BIN" ]; then
+    cv=$( ( magpie_env; "$BIN" --version 2>/dev/null ) | second_field )
+    if [ -n "$cv" ]; then
+      printf '%s\n' "$cv" > "$VERSION_FILE" 2>/dev/null
+      chmod 600 "$VERSION_FILE" 2>/dev/null
+    fi
+  fi
+  printf '%s' "$cv"
+}
+
+bundled_kernel_ok() {
+  [ -s "$MODULE_DIR/bin/magpie" ]
+}
+
+bundled_version() {
+  if [ -s "$MODULE_DIR/kernel.version" ]; then
+    tr -d ' \r\n' < "$MODULE_DIR/kernel.version" 2>/dev/null
+  fi
+}
+
+# 把安装包内置的内核部署到数据目录（纯本地复制，不联网、不下载）
+ensure_bundled_kernel() {
+  [ -x "$BIN" ] && [ -s "$BIN" ] && return 0
+  [ -s "$MODULE_DIR/bin/magpie" ] || return 1
+  if cp -f "$MODULE_DIR/bin/magpie" "$BIN.eb.$$" 2>/dev/null \
+    && chmod 755 "$BIN.eb.$$" 2>/dev/null \
+    && mv -f "$BIN.eb.$$" "$BIN" 2>/dev/null; then
+    if [ -s "$MODULE_DIR/kernel.version" ]; then
+      cp -f "$MODULE_DIR/kernel.version" "$VERSION_FILE" 2>/dev/null
+      chmod 600 "$VERSION_FILE" 2>/dev/null
+    fi
+    return 0
+  fi
+  rm -f "$BIN.eb.$$" 2>/dev/null
+  return 1
+}
+
+fetch_latest() {
+  fl_force="${1:-0}"
+  FETCH_ERR=""
+  fl_need=1
+  fl_now=$(date +%s 2>/dev/null || echo 0)
+  if [ "$fl_force" != "1" ] && [ -s "$LATEST_JSON" ] && [ -f "$LAST_CHECK" ]; then
+    fl_lc=$(tr -d ' \r\n' < "$LAST_CHECK" 2>/dev/null)
+    case "$fl_lc" in ''|*[!0-9]*) fl_lc=0 ;; esac
+    if [ $((fl_now - fl_lc)) -lt 21600 ] && [ -n "$(latest_tag)" ]; then
+      fl_need=0
+    fi
+  fi
+  [ "$fl_need" = "0" ] && return 0
+
+  fl_now=$(date +%s 2>/dev/null || echo 0)
+  fl_tmp="$TMP_DIR/latest.json.$$"
+  fl_ok=0
+  # 1) 直连 GitHub API
+  if fetch_stdout "$API_LATEST" > "$fl_tmp" 2>"$TMP_DIR/fetch.err" && [ -s "$fl_tmp" ] \
+    && grep -q '"tag_name"' "$fl_tmp" 2>/dev/null; then
+    fl_ok=1
+  fi
+  # 2) 通过加速镜像访问 API（镜像同时支持 API 时生效）
+  if [ "$fl_ok" != "1" ] && [ -n "$GH_MIRROR" ]; then
+    if fetch_stdout "$(mirror_url "$API_LATEST")" > "$fl_tmp" 2>"$TMP_DIR/fetch.err" && [ -s "$fl_tmp" ] \
+      && grep -q '"tag_name"' "$fl_tmp" 2>/dev/null; then
+      fl_ok=1
+    fi
+  fi
+  # 3) 兜底：解析 releases/latest 的跳转地址拿 tag（镜像/直连均可）
+  if [ "$fl_ok" != "1" ]; then
+    fl_tag=""
+    if [ -n "$GH_MIRROR" ]; then
+      fl_tag=$(fetch_tag_redirect "$(mirror_url "$REPO_LATEST")" 2>/dev/null)
+    fi
+    [ -n "$fl_tag" ] || fl_tag=$(fetch_tag_redirect "$REPO_LATEST" 2>/dev/null)
+    if [ -n "$fl_tag" ]; then
+      printf '{"tag_name":"%s","published_at":"","assets":[]}\n' "$fl_tag" > "$fl_tmp"
+      fl_ok=1
+    fi
+  fi
+  if [ "$fl_ok" != "1" ]; then
+    rm -f "$fl_tmp"
+    FETCH_ERR="检查更新失败：无法连接 GitHub 或加速镜像，请检查网络后重试"
+    return 1
+  fi
+  mv -f "$fl_tmp" "$LATEST_JSON"
+  chmod 600 "$LATEST_JSON" 2>/dev/null
+  printf '%s\n' "$fl_now" > "$LAST_CHECK" 2>/dev/null
+  chmod 600 "$LAST_CHECK" 2>/dev/null
+  return 0
+}
+
+clear_update_error() {
+  [ -s "$ERRFILE" ] || return 0
+  ce=$(cat "$ERRFILE" 2>/dev/null | head -n 1)
+  case "$ce" in
+    检查更新失败*|下载失败*|内核校验失败*|无法获取校验文件*|更新失败*|无法获取校验*) clear_error ;;
+  esac
+}
+
+# ---------- 启动 / 停止 ----------
+
+classify_start_error() {
+  cs_txt=$(log_tail 25)
+  case "$cs_txt" in
+    *"address already in use"*|*"bind:"*)
+      printf '启动失败：端口 %s 已被其他程序占用，请在设置中更换 Web 端口或关闭占用端口的程序' "$PAGE_PORT"
+      ;;
+    *"MAGPIE_WEB_KEY"*)
+      printf '启动失败：Web 访问密钥无效，请删除 %s 后重新打开模块再试' "$CONF"
+      ;;
+    *"permission denied"*)
+      printf '启动失败：内核文件没有执行权限，请在“内核更新”中点击“重装当前版本”'
+      ;;
+    *"no such file"*|*"not found"*)
+      printf '启动失败：magpie 内核文件缺失或损坏，请在“内核更新”中点击“重装当前版本”'
+      ;;
+    *)
+      cs_last=$(printf '%s\n' "$cs_txt" | grep -v '^[[:space:]]*$' | tail -n 1)
+      if [ -n "$cs_last" ]; then
+        printf '启动失败：%s' "$cs_last"
+      else
+        printf '启动失败：服务进程意外退出，请查看运行日志'
+      fi
+      ;;
+  esac
+}
+
+cmd_init() {
+  ensure_conf
+  return 0
+}
+
+cmd_start() {
+  cs_open=1
+  [ "$1" = "--no-open" ] && cs_open=0
+  ensure_conf
+
+  if cs_p=$(get_pid); then
+    printf '%s\n' "$(page_url)" > "$URLFILE" 2>/dev/null
+    chmod 600 "$URLFILE" 2>/dev/null
+    printf 'Magpie 服务已在运行（PID %s）\n' "$cs_p"
+    printf 'Web 界面：%s\n' "$(page_url)"
+    if [ "$cs_open" = "1" ]; then
+      if open_url "$(page_url)"; then
+        printf '已打开浏览器\n'
+      else
+        printf '无法自动打开浏览器，请手动访问上面的地址\n'
+      fi
+    fi
+    return 0
+  fi
+
+  # 内核缺失时先部署安装包内置内核（纯本地复制，不联网）
+  if [ ! -x "$BIN" ] || [ ! -s "$BIN" ]; then
+    ensure_bundled_kernel >/dev/null 2>&1 || true
+  fi
+
+  if [ ! -x "$BIN" ] || [ ! -s "$BIN" ]; then
+    # 不自动下载：必须在 WebUI「内核更新」中由用户确认后下载
+    cs_msg="未检测到 magpie 内核。请打开模块 WebUI，在「内核更新」中点击「下载内核」并确认后再启动"
+    write_progress IDLE "" 0 0
+    err "$cs_msg"
+    return 1
+  fi
+
+  rm -f "$ERRFILE" "$PIDFILE" 2>/dev/null
+  write_progress STARTING "正在启动 magpie 服务" 0 0
+
+  if [ -f "$LOG" ] && [ "$(file_size "$LOG")" -gt 0 ]; then
+    mv -f "$LOG" "$LOG.prev" 2>/dev/null
+  fi
+  : > "$LOG"
+  chmod 600 "$LOG" 2>/dev/null
+
+  ( magpie_env
+    if have nohup; then
+      exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+    else
+      exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+    fi
+  ) >> "$LOG" 2>&1 < /dev/null &
+  cs_newpid=$!
+  printf '%s\n' "$cs_newpid" > "$PIDFILE" 2>/dev/null
+
+  cs_i=0
+  cs_ready=0
+  while [ "$cs_i" -lt 60 ]; do
+    if ! kill -0 "$cs_newpid" 2>/dev/null; then
+      break
+    fi
+    if port_listening "$PAGE_PORT"; then
+      cs_ready=1
+      break
+    fi
+    sleep 0.5
+    cs_i=$((cs_i + 1))
+  done
+
+  if ! kill -0 "$cs_newpid" 2>/dev/null; then
+    rm -f "$PIDFILE" 2>/dev/null
+    cs_msg=$(classify_start_error)
+    write_progress ERROR "$cs_msg" 0 0
+    err "$cs_msg"
+    printf '最近日志：\n'
+    log_tail 8
+    return 1
+  fi
+
+  if [ "$cs_ready" != "1" ]; then
+    kill -TERM "$cs_newpid" 2>/dev/null
+    sleep 0.5
+    kill -KILL "$cs_newpid" 2>/dev/null
+    rm -f "$PIDFILE" 2>/dev/null
+    cs_msg=$(classify_start_error)
+    case "$cs_msg" in
+      *"端口 "*"已被"*|*"启动失败："*) ;;
+      *) cs_msg="启动超时：Web 端口 $PAGE_PORT 未响应（可能被其他程序占用），请在设置中更换端口后重试" ;;
+    esac
+    write_progress ERROR "$cs_msg" 0 0
+    err "$cs_msg"
+    printf '最近日志：\n'
+    log_tail 8
+    return 1
+  fi
+
+  printf '%s\n' "$(page_url)" > "$URLFILE" 2>/dev/null
+  chmod 600 "$URLFILE" 2>/dev/null
+  write_progress IDLE "" 0 0
+  printf 'Magpie 服务已启动（PID %s）\n' "$cs_newpid"
+  printf 'Web 界面：%s\n' "$(page_url)"
+  printf '网关地址：http://127.0.0.1:3425\n'
+  if [ "$cs_open" = "1" ]; then
+    if open_url "$(page_url)"; then
+      printf '已自动打开浏览器\n'
+    else
+      printf '无法自动打开浏览器，请手动访问上面的地址\n'
+    fi
+  fi
+  return 0
+}
+
+cmd_stop() {
+  cs_quiet=0
+  [ "$1" = "--quiet" ] && cs_quiet=1
+  cs_pids=$(all_pids)
+  if [ -n "$cs_pids" ]; then
+    for p in $cs_pids; do
+      kill -TERM "$p" 2>/dev/null
+    done
+    cs_i=0
+    while [ "$cs_i" -lt 24 ]; do
+      cs_alive=0
+      for p in $cs_pids; do
+        if kill -0 "$p" 2>/dev/null; then
+          cs_alive=1
+        fi
+      done
+      [ "$cs_alive" = "0" ] && break
+      sleep 0.5
+      cs_i=$((cs_i + 1))
+    done
+    for p in $cs_pids; do
+      if kill -0 "$p" 2>/dev/null; then
+        kill -KILL "$p" 2>/dev/null
+      fi
+    done
+  fi
+  rm -f "$PIDFILE" "$URLFILE" 2>/dev/null
+  write_progress IDLE "" 0 0
+  [ "$cs_quiet" = "1" ] || printf 'Magpie 服务已停止\n'
+  return 0
+}
+
+cmd_restart() {
+  cs_ropen=0
+  [ "$1" = "--open" ] && cs_ropen=1
+  cmd_stop --quiet
+  sleep 0.3
+  if [ "$cs_ropen" = "1" ]; then
+    cmd_start
+  else
+    cmd_start --no-open
+  fi
+}
+
+# ---------- 后台服务操作（供 WebUI 调用，避免同步 exec 长时间冻结页面） ----------
+# WebUI 的 ksu.exec 是同步的：命令不返回，页面 JS 就一直卡住。
+# start / stop / restart / restore 可能耗时数秒到数十秒，所以 WebUI 只发起 *-bg，
+# 真正的操作在后台子进程里执行，结果写入 $ACTION_FILE，WebUI 用 action-status 轮询。
+
+action_write() {
+  # 参数：$1=STATE(RUNNING|DONE) $2=CMD $3=PID $4=RC $5=输出文件（可选）
+  aw_tmp="$ACTION_FILE.tmp.$$"
+  {
+    printf 'STATE=%s\n' "$1"
+    printf 'CMD=%s\n' "$2"
+    printf 'PID=%s\n' "$3"
+    printf 'RC=%s\n' "$4"
+    printf 'TS=%s\n' "$(date +%s 2>/dev/null || echo 0)"
+    if [ -n "${5:-}" ] && [ -f "$5" ]; then
+      printf 'OUT_B64=%s\n' "$(base64 "$5" 2>/dev/null | tr -d '\r\n')"
+    fi
+  } > "$aw_tmp" 2>/dev/null
+  mv -f "$aw_tmp" "$ACTION_FILE" 2>/dev/null
+  chmod 600 "$ACTION_FILE" 2>/dev/null
+}
+
+action_launch() {
+  # 参数：$1=start|stop|restart|restore，其余参数透传给对应命令；立即返回
+  al_cmd="$1"
+  [ $# -gt 0 ] && shift
+  ensure_dirs
+  action_write RUNNING "$al_cmd" 0 0 ""
+  al_out="$TMP_DIR/action.$al_cmd.$$.out"
+  : > "$al_out" 2>/dev/null
+  chmod 600 "$al_out" 2>/dev/null
+  # 与 update-bg 相同的脱离方式：新会话 + 关闭继承的额外文件描述符，
+  # 避免后台进程占用 WebUI 命令的输出通道
+  if have setsid; then
+    setsid sh "$0" __action-run "$al_cmd" "$al_out" "$@" > "$al_out" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  elif have nohup; then
+    nohup sh "$0" __action-run "$al_cmd" "$al_out" "$@" > "$al_out" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  else
+    sh "$0" __action-run "$al_cmd" "$al_out" "$@" > "$al_out" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  fi
+  return 0
+}
+
+cmd_action_run() {
+  ar_cmd="${1:-}"
+  ar_out="${2:-}"
+  [ $# -gt 0 ] && shift
+  [ $# -gt 0 ] && shift
+  action_write RUNNING "$ar_cmd" "$$" 0 ""
+  ar_rc=1
+  case "$ar_cmd" in
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    restart) cmd_restart "$@" ;;
+    restore) cmd_restore "$@" ;;
+  esac
+  ar_rc=$?
+  # 只有当前记录仍属于本进程时才写入结果，避免旧操作覆盖新操作
+  ar_cur=$(grep '^PID=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
+  if [ "$ar_cur" = "$$" ]; then
+    action_write DONE "$ar_cmd" "$$" "$ar_rc" "$ar_out"
+  fi
+  rm -f "$ar_out" 2>/dev/null
+  return "$ar_rc"
+}
+
+cmd_action_status() {
+  if [ ! -f "$ACTION_FILE" ]; then
+    printf 'STATE=IDLE\n'
+    return 0
+  fi
+  as_state=$(grep '^STATE=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
+  as_cmd=$(grep '^CMD=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
+  as_pid=$(grep '^PID=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
+  as_rc=$(grep '^RC=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
+  as_b64=$(grep '^OUT_B64=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2-)
+  case "$as_state" in RUNNING|DONE) ;; *) as_state=IDLE ;; esac
+  case "$as_pid" in ''|*[!0-9]*) as_pid=0 ;; esac
+  case "$as_rc" in ''|*[!0-9]*) as_rc=0 ;; esac
+  # 后台进程若没起来/被系统杀掉（没来得及写 DONE），过几秒后判定为失败，避免页面一直等
+  if [ "$as_state" = "RUNNING" ] && { [ "$as_pid" -eq 0 ] || ! kill -0 "$as_pid" 2>/dev/null; }; then
+    as_t=$(stat -c %Y "$ACTION_FILE" 2>/dev/null || echo 0)
+    as_n=$(date +%s 2>/dev/null || echo 0)
+    case "$as_t" in ''|*[!0-9]*) as_t=0 ;; esac
+    case "$as_n" in ''|*[!0-9]*) as_n=0 ;; esac
+    if [ "$as_n" -gt 0 ] && [ $((as_n - as_t)) -gt 3 ]; then
+      as_state=DONE
+      as_rc=1
+      as_b64=$(printf '错误：操作进程意外退出，请重试' | base64 2>/dev/null | tr -d '\r\n')
+    fi
+  fi
+  printf 'STATE=%s\nCMD=%s\nPID=%s\nRC=%s\n' "$as_state" "$as_cmd" "$as_pid" "$as_rc"
+  [ -n "$as_b64" ] && printf 'OUT_B64=%s\n' "$as_b64"
+  return 0
+}
+
+cmd_start_bg() {
+  action_launch start --no-open
+  printf '正在启动 Magpie 服务…\n'
+  return 0
+}
+
+cmd_stop_bg() {
+  action_launch stop --quiet
+  printf '正在停止 Magpie 服务…\n'
+  return 0
+}
+
+cmd_restart_bg() {
+  action_launch restart
+  printf '正在重启 Magpie 服务…\n'
+  return 0
+}
+
+cmd_restore_bg() {
+  action_launch restore "$@"
+  printf '正在恢复备份…\n'
+  return 0
+}
+
+cmd_action() {
+  ensure_conf
+  # 模块卡片「执行」按钮：启动 / 停止二态循环。
+  # 未运行 → 启动服务（缺内核时仅提示，不自动下载）并自动打开浏览器；
+  # 运行中 → 停止服务，再点一次即可重新启动。
+  if ca_p=$(get_pid); then
+    cmd_stop --quiet
+    if ca_p2=$(get_pid); then
+      printf '停止 Magpie 服务失败（PID %s 仍在运行）\n' "$ca_p2"
+      return 1
+    fi
+    printf 'Magpie 服务已停止（原 PID %s），再次点击此按钮可重新启动\n' "$ca_p"
+    return 0
+  fi
+  cmd_start
+}
+
+cmd_open() {
+  ensure_conf
+  if cb_p=$(get_pid); then
+    if open_url "$(page_url)"; then
+      printf '已打开浏览器：%s\n' "$(page_url)"
+      return 0
+    fi
+    printf '无法自动打开浏览器，请手动访问：%s\n' "$(page_url)"
+    return 0
+  fi
+  printf '服务尚未运行，请先启动服务\n'
+  return 1
+}
+
+cmd_status() {
+  ensure_conf
+  # 清理上次被中断的更新残留（过期的 update.lock 目录 / 半截的 magpie.download）
+  # 只在该残留已经“陈旧”且确实没有更新进程时才动，避免和正在进行的更新抢锁
+  if [ -d "$LOCK_DIR" ] || [ -f "$RUN_DIR/magpie.download" ]; then
+    if ! update_running >/dev/null 2>&1; then
+      cs_pnow=$(date +%s 2>/dev/null || echo 0)
+      if [ -d "$LOCK_DIR" ]; then
+        cs_plm=$(stat -c %Y "$LOCK_DIR" 2>/dev/null || echo 0)
+        case "$cs_plm" in ''|*[!0-9]*) cs_plm=0 ;; esac
+        if [ "$cs_pnow" -gt 0 ] && [ "$cs_plm" -gt 0 ] && [ $((cs_pnow - cs_plm)) -gt 60 ]; then
+          rm -rf "$LOCK_DIR" 2>/dev/null
+          rm -f "$UPD_PID" 2>/dev/null
+        fi
+      fi
+      if [ -f "$RUN_DIR/magpie.download" ]; then
+        cs_pdlm=$(stat -c %Y "$RUN_DIR/magpie.download" 2>/dev/null || echo 0)
+        case "$cs_pdlm" in ''|*[!0-9]*) cs_pdlm=0 ;; esac
+        if [ "$cs_pnow" -gt 0 ] && [ "$cs_pdlm" -gt 0 ] && [ $((cs_pnow - cs_pdlm)) -gt 600 ]; then
+          rm -f "$RUN_DIR/magpie.download" 2>/dev/null
+        fi
+      fi
+    fi
+  fi
+  cs_pid=""
+  if cs_pid=$(get_pid); then
+    cs_state=running
+  else
+    cs_state=stopped
+    cs_pid=0
+  fi
+  cs_cur=$(current_version)
+  # 数据目录还没部署内核、但模块内置了内核时，按内置版本显示
+  if [ -z "$cs_cur" ] && [ ! -x "$BIN" ] && bundled_kernel_ok; then
+    cs_cur=$(bundled_version)
+  fi
+  cs_lat=$(latest_tag 2>/dev/null)
+  cs_upd=0
+  if [ -n "$cs_lat" ]; then
+    if ver_gt "$cs_lat" "$cs_cur" || [ -z "$cs_cur" ]; then
+      cs_upd=1
+    fi
+  fi
+  cs_installed=0
+  if [ -x "$BIN" ] && [ -s "$BIN" ]; then
+    cs_installed=1
+  elif bundled_kernel_ok; then
+    # 安装包已内置内核：启动时会本地部署，无需联网下载
+    cs_installed=1
+  fi
+  cs_errb64=""
+  if [ -s "$ERRFILE" ]; then
+    cs_errb64=$(base64 "$ERRFILE" 2>/dev/null | tr -d '\r\n')
+  fi
+  cs_lastupd=""
+  if [ -f "$RUN_DIR/last_update" ]; then
+    cs_lastupd=$(tr -d '\r\n' < "$RUN_DIR/last_update" 2>/dev/null)
+  fi
+  cs_prog=$(effective_progress_state)
+  cs_lc=0
+  if [ -f "$LAST_CHECK" ]; then
+    cs_lc=$(tr -d ' \r\n' < "$LAST_CHECK" 2>/dev/null)
+    case "$cs_lc" in ''|*[!0-9]*) cs_lc=0 ;; esac
+  fi
+  printf 'STATE=%s\n' "$cs_state"
+  printf 'PID=%s\n' "$cs_pid"
+  printf 'PORT=%s\n' "$PAGE_PORT"
+  printf 'URL=%s\n' "$(page_url)"
+  printf 'GATEWAY=http://127.0.0.1:3425\n'
+  printf 'KERNEL_INSTALLED=%s\n' "$cs_installed"
+  printf 'VERSION=%s\n' "$(fmt_ver "$cs_cur")"
+  printf 'LATEST=%s\n' "$(fmt_ver "$cs_lat")"
+  printf 'UPDATE_AVAILABLE=%s\n' "$cs_upd"
+  printf 'PUBLISHED=%s\n' "$(latest_published 2>/dev/null)"
+  printf 'ASSET_SIZE=%s\n' "$(latest_asset_size 2>/dev/null)"
+  printf 'LAST_CHECK=%s\n' "$cs_lc"
+  printf 'LAST_UPDATE=%s\n' "$cs_lastupd"
+  printf 'AUTOSTART=%s\n' "$AUTOSTART"
+  printf 'AUTO_UPDATE=%s\n' "$AUTO_UPDATE"
+  printf 'MIRROR=%s\n' "$GH_MIRROR"
+  printf 'PROGRESS_STATE=%s\n' "$cs_prog"
+  printf 'ERROR_B64=%s\n' "$cs_errb64"
+  printf 'MODULE_DIR=%s\n' "$MODULE_DIR"
+  return 0
+}
+
+# ---------- 更新 ----------
+
+cmd_check_update() {
+  cu_force=0
+  cu_quiet=0
+  for a in "$@"; do
+    case "$a" in
+      --force) cu_force=1 ;;
+      --quiet) cu_quiet=1 ;;
+    esac
+  done
+  ensure_conf
+  if ! fetch_latest "$cu_force"; then
+    [ "$cu_quiet" = "1" ] || err "$FETCH_ERR"
+    return 1
+  fi
+  clear_update_error
+  cu_cur=$(current_version)
+  cu_lat=$(latest_tag)
+  if [ "$cu_quiet" = "1" ]; then
+    return 0
+  fi
+  printf '当前版本：%s\n' "$(fmt_ver "$cu_cur")"
+  printf '最新版本：%s\n' "$(fmt_ver "$cu_lat")"
+  if ver_gt "$cu_lat" "$cu_cur" || [ -z "$cu_cur" ]; then
+    cu_sz=$(latest_asset_size 2>/dev/null)
+    cu_pub=$(latest_published 2>/dev/null)
+    printf '发现新版本：%s\n' "$(fmt_ver "$cu_lat")"
+    [ -n "$cu_pub" ] && printf '发布时间：%s\n' "${cu_pub%%T*}"
+    [ -n "$cu_sz" ] && [ "$cu_sz" != "0" ] && printf '下载大小：%s\n' "$(fmt_size "$cu_sz")"
+  else
+    printf '已是最新版本\n'
+  fi
+  return 0
+}
+
+cmd_update() {
+  cuu_force=0
+  for a in "$@"; do
+    case "$a" in
+      --force) cuu_force=1 ;;
+    esac
+  done
+  ensure_conf
+  load_conf
+
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    if lock_pid_alive >/dev/null 2>&1; then
+      err "已有更新任务正在进行，请稍候"
+      return 1
+    fi
+    # 上次更新进程已不存在：清理残留锁后重新占用
+    rm -rf "$LOCK_DIR" 2>/dev/null
+    mkdir "$LOCK_DIR" 2>/dev/null || { err "已有更新任务正在进行，请稍候"; return 1; }
+  fi
+  printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null
+  printf '%s\n' "$$" > "$UPD_PID" 2>/dev/null
+  trap 'rm -rf "$LOCK_DIR" 2>/dev/null; rm -f "$UPD_PID" 2>/dev/null' EXIT
+
+  write_progress STARTING "正在检查版本信息" 0 0
+
+  if ! fetch_latest 0; then
+    write_progress ERROR "$FETCH_ERR" 0 0
+    err "$FETCH_ERR"
+    return 1
+  fi
+  load_conf
+
+  cuu_lat=$(latest_tag)
+  cuu_cur=$(current_version)
+  if [ "$cuu_force" != "1" ] && [ -n "$cuu_cur" ] && ! ver_gt "$cuu_lat" "$cuu_cur"; then
+    printf '已是最新版本（%s），无需更新\n' "$(fmt_ver "$cuu_cur")"
+    write_progress IDLE "" 0 0
+    return 0
+  fi
+
+  case "$(uname -m 2>/dev/null)" in
+    aarch64|arm64) ;;
+    *)
+      cuu_msg="更新失败：当前设备架构不支持，magpie 仅提供 android-arm64 内核"
+      write_progress ERROR "$cuu_msg" 0 0
+      err "$cuu_msg"
+      return 1
+      ;;
+  esac
+
+  cuu_url=$(latest_asset_url)
+  [ -n "$cuu_url" ] || cuu_url="https://github.com/$REPO/releases/download/$cuu_lat/$ASSET_NAME"
+  cuu_total=$(latest_asset_size 2>/dev/null)
+  case "$cuu_total" in ''|*[!0-9]*) cuu_total=0 ;; esac
+  cuu_dl="$RUN_DIR/magpie.download"
+  rm -f "$cuu_dl" "$TMP_DIR/SHA256SUMS" 2>/dev/null
+
+  write_progress DOWNLOADING "正在下载内核 $(fmt_ver "$cuu_lat")" 0 "$cuu_total"
+  cuu_rcfile="$TMP_DIR/dl.rc"
+  cuu_dl_ok=0
+  cuu_src=""
+  # 候选下载地址：有镜像时先走镜像，失败再回退直连
+  cuu_srcs="$cuu_url"
+  if [ -n "$GH_MIRROR" ]; then
+    cuu_srcs="$(mirror_url "$cuu_url") $cuu_url"
+  fi
+  for cuu_src in $cuu_srcs; do
+    rm -f "$cuu_dl" "$cuu_rcfile" 2>/dev/null
+    ( http_download "$cuu_src" "$cuu_dl" >/dev/null 2>&1; printf '%s\n' "$?" > "$cuu_rcfile" ) &
+    cuu_dlpid=$!
+    cuu_waited=0
+    while [ ! -f "$cuu_rcfile" ]; do
+      cuu_sz=$(file_size "$cuu_dl")
+      write_progress DOWNLOADING "正在下载内核 $(fmt_ver "$cuu_lat")" "$cuu_sz" "$cuu_total"
+      sleep 1
+      cuu_waited=$((cuu_waited + 1))
+      if [ "$cuu_waited" -gt 1800 ]; then
+        kill "$cuu_dlpid" 2>/dev/null
+        sleep 1
+        break
+      fi
+    done
+    wait "$cuu_dlpid" 2>/dev/null
+    cuu_rc=$(cat "$cuu_rcfile" 2>/dev/null | tr -d ' \r\n')
+    case "$cuu_rc" in ''|*[!0-9]*) cuu_rc=1 ;; esac
+    rm -f "$cuu_rcfile" 2>/dev/null
+    if [ "$cuu_rc" = "0" ] && [ -s "$cuu_dl" ]; then
+      cuu_dl_ok=1
+      break
+    fi
+  done
+  if [ "$cuu_dl_ok" != "1" ]; then
+    rm -f "$cuu_dl" 2>/dev/null
+    cuu_msg="下载失败：无法从 GitHub 或加速镜像下载内核，请检查网络连接，或在设置中更换 GitHub 加速镜像后重试"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+
+  write_progress VERIFYING "正在校验文件完整性" "$(file_size "$cuu_dl")" "$cuu_total"
+  cuu_sums="$TMP_DIR/SHA256SUMS"
+  cuu_sums_ok=0
+  cuu_sums_urls="https://github.com/$REPO/releases/download/$cuu_lat/SHA256SUMS"
+  if [ -n "$GH_MIRROR" ]; then
+    cuu_sums_urls="$(mirror_url "https://github.com/$REPO/releases/download/$cuu_lat/SHA256SUMS") $cuu_sums_urls"
+  fi
+  for cuu_surl in $cuu_sums_urls; do
+    if http_download "$cuu_surl" "$cuu_sums" >/dev/null 2>&1 && [ -s "$cuu_sums" ] \
+      && grep -q "[[:space:]]${ASSET_NAME}\$" "$cuu_sums" 2>/dev/null; then
+      cuu_sums_ok=1
+      break
+    fi
+  done
+  if [ "$cuu_sums_ok" != "1" ]; then
+    rm -f "$cuu_dl" "$cuu_sums" 2>/dev/null
+    cuu_msg="无法获取校验文件（SHA256SUMS），请检查网络后重试"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+  cuu_exp=$(grep "[[:space:]]${ASSET_NAME}\$" "$cuu_sums" 2>/dev/null | head -n 1 | cut -c1-64)
+  if [ -z "$cuu_exp" ]; then
+    rm -f "$cuu_dl" "$cuu_sums" 2>/dev/null
+    cuu_msg="内核校验失败：官方校验文件中未找到 $ASSET_NAME 的校验值"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+  cuu_act=$(sha256_of "$cuu_dl")
+  if [ -n "$cuu_act" ] && [ "$cuu_act" != "$cuu_exp" ]; then
+    rm -f "$cuu_dl" "$cuu_sums" 2>/dev/null
+    cuu_msg="内核校验失败：文件哈希与官方 SHA256SUMS 不一致，已取消安装，请重试"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+  rm -f "$cuu_sums" 2>/dev/null
+
+  write_progress INSTALLING "正在安装内核" 0 0
+  cuu_was=0
+  if get_pid >/dev/null 2>&1; then
+    cuu_was=1
+    cmd_stop --quiet
+  fi
+
+  rm -f "$BIN_PREV" 2>/dev/null
+  [ -f "$BIN" ] && mv -f "$BIN" "$BIN_PREV" 2>/dev/null
+  if ! mv -f "$cuu_dl" "$BIN" 2>/dev/null; then
+    [ -f "$BIN_PREV" ] && mv -f "$BIN_PREV" "$BIN" 2>/dev/null
+    cuu_msg="更新失败：无法写入内核文件（存储空间不足？）"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+  chmod 755 "$BIN" 2>/dev/null
+
+  cuu_new=$( ( magpie_env; "$BIN" --version 2>/dev/null ) | second_field )
+  if [ -z "$cuu_new" ]; then
+    rm -f "$BIN" 2>/dev/null
+    if [ -f "$BIN_PREV" ]; then
+      mv -f "$BIN_PREV" "$BIN" 2>/dev/null
+      chmod 755 "$BIN" 2>/dev/null
+    fi
+    if [ "$cuu_was" = "1" ]; then
+      cmd_start --no-open >/dev/null 2>&1
+    fi
+    cuu_msg="更新失败：新内核无法运行，已自动回滚到原版本"
+    write_progress ERROR "$cuu_msg" 0 0
+    err "$cuu_msg"
+    return 1
+  fi
+
+  printf '%s\n' "$cuu_new" > "$VERSION_FILE" 2>/dev/null
+  chmod 600 "$VERSION_FILE" 2>/dev/null
+  date '+%Y-%m-%d %H:%M:%S' > "$RUN_DIR/last_update" 2>/dev/null
+  rm -f "$ERRFILE" 2>/dev/null
+
+  if [ "$cuu_was" = "1" ]; then
+    write_progress RESTARTING "正在启用新内核并重启服务" 0 0
+    if ! cmd_start --no-open >/dev/null 2>&1; then
+      cmd_stop --quiet
+      rm -f "$BIN" 2>/dev/null
+      if [ -f "$BIN_PREV" ]; then
+        mv -f "$BIN_PREV" "$BIN" 2>/dev/null
+        chmod 755 "$BIN" 2>/dev/null
+      fi
+      cuu_old=$( ( magpie_env; "$BIN" --version 2>/dev/null ) | second_field )
+      [ -n "$cuu_old" ] && printf '%s\n' "$cuu_old" > "$VERSION_FILE" 2>/dev/null
+      cmd_start --no-open >/dev/null 2>&1
+      cuu_msg="更新失败：新版本启动异常，已自动回滚到旧版本并恢复服务"
+      write_progress ERROR "$cuu_msg" 0 0
+      err "$cuu_msg"
+      return 1
+    fi
+  fi
+
+  rm -f "$BIN_PREV" 2>/dev/null
+  write_progress IDLE "" 0 0
+  printf '内核已更新到 %s\n' "$(fmt_ver "$cuu_new")"
+  if [ "$cuu_was" = "1" ]; then
+    printf '服务已使用新内核重新启动\n'
+  fi
+  return 0
+}
+
+cmd_auto_update() {
+  ensure_conf
+  [ "$AUTO_UPDATE" = "1" ] || exit 0
+  [ -x "$BIN" ] && [ -s "$BIN" ] || exit 0
+  au_stamp="$RUN_DIR/last_auto_update"
+  au_now=$(date +%s 2>/dev/null || echo 0)
+  if [ -f "$au_stamp" ]; then
+    au_last=$(tr -d ' \r\n' < "$au_stamp" 2>/dev/null)
+    case "$au_last" in ''|*[!0-9]*) au_last=0 ;; esac
+    if [ $((au_now - au_last)) -lt 86400 ]; then
+      exit 0
+    fi
+  fi
+  printf '%s\n' "$au_now" > "$au_stamp" 2>/dev/null
+  if ! fetch_latest 1; then
+    printf '%s 自动检查更新失败：%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$FETCH_ERR"
+    exit 0
+  fi
+  au_lat=$(latest_tag)
+  au_cur=$(current_version)
+  if [ -n "$au_lat" ] && { ver_gt "$au_lat" "$au_cur" || [ -z "$au_cur" ]; }; then
+    # 只提示，不自动下载：latest.json 已缓存，WebUI 会显示「有新版本」，等待用户确认后更新
+    printf '%s 发现新版本 %s（当前 %s），仅提示，需用户在 WebUI 确认后才会更新\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(fmt_ver "$au_lat")" "$(fmt_ver "$au_cur")"
+  else
+    printf '%s 已是最新版本 %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(fmt_ver "$au_cur")"
+  fi
+  exit 0
+}
+
+# ---------- 备份 / 恢复 ----------
+
+ensure_backup_key() {
+  [ -n "$BACKUP_KEY" ] && return 0
+  BACKUP_KEY=$(new_key)
+  set_conf_key BACKUP_KEY "$BACKUP_KEY"
+}
+
+prune_backups() {
+  pb_keep="$BACKUP_KEEP"
+  case "$pb_keep" in ''|*[!0-9]*) pb_keep=5 ;; esac
+  [ "$pb_keep" -ge 1 ] || pb_keep=5
+  pb_n=0
+  for f in $(ls -1t "$BACKUP_DIR"/quick-*.mpb 2>/dev/null); do
+    pb_n=$((pb_n + 1))
+    [ "$pb_n" -gt "$pb_keep" ] && rm -f "$f" 2>/dev/null
+  done
+}
+
+cmd_backup() {
+  ensure_conf
+  [ -x "$BIN" ] || { err "尚未安装 magpie 内核，无法备份"; return 1; }
+  ensure_backup_key
+  cb_b64="${1:-}"
+  cb_ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+  if [ -n "$cb_b64" ]; then
+    cb_pass=$(printf '%s' "$cb_b64" | base64 -d 2>/dev/null)
+    [ -n "$cb_pass" ] || { err "加密口令格式无效"; return 1; }
+    cb_name="enc-$cb_ts-$$.mpb"
+    cb_typ="加密备份"
+  else
+    cb_pass="$BACKUP_KEY"
+    cb_name="quick-$cb_ts-$$.mpb"
+    cb_typ="本机快速备份"
+  fi
+  cb_out="$BACKUP_DIR/$cb_name"
+  cb_log="$TMP_DIR/backup.out"
+  printf '%s\n' "$cb_pass" | ( magpie_env; exec "$BIN" backup --no-usage "$cb_out" ) > "$cb_log" 2>&1
+  cb_rc=$?
+  cb_msg=$(strip_ansi < "$cb_log" 2>/dev/null | tr '\n' ' ')
+  if [ "$cb_rc" != "0" ] || [ ! -s "$cb_out" ]; then
+    rm -f "$cb_out" 2>/dev/null
+    err "备份失败：${cb_msg:-未知错误}"
+    return 1
+  fi
+  chmod 600 "$cb_out" 2>/dev/null
+  prune_backups
+  printf '%s已保存：%s（%s）\n' "$cb_typ" "$cb_name" "$(fmt_size "$(file_size "$cb_out")")"
+  [ -n "$cb_msg" ] && printf '%s\n' "$cb_msg"
+  return 0
+}
+
+cmd_backup_list() {
+  ensure_conf
+  for f in $(ls -1t "$BACKUP_DIR"/*.mpb 2>/dev/null); do
+    [ -f "$f" ] || continue
+    bl_bn=$(basename "$f")
+    case "$bl_bn" in
+      quick-*) bl_ty=quick ;;
+      upload-*) bl_ty=import ;;
+      *) bl_ty=enc ;;
+    esac
+    printf '%s|%s|%s|%s\n' "$bl_bn" "$(file_size "$f")" "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$bl_ty"
+  done
+  return 0
+}
+
+cmd_restore() {
+  ensure_conf
+  cr_name="${1:-}"
+  cr_b64="${2:-}"
+  case "$cr_name" in
+    ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
+  esac
+  case "$cr_name" in
+    *.mpb) ;;
+    *) err "备份文件名无效"; return 1 ;;
+  esac
+  cr_file="$BACKUP_DIR/$cr_name"
+  [ -f "$cr_file" ] || { err "备份文件不存在：$cr_name"; return 1; }
+  [ -x "$BIN" ] || { err "尚未安装 magpie 内核，无法恢复"; return 1; }
+
+  cr_pass=""
+  case "$cr_name" in
+    quick-*)
+      cr_pass="$BACKUP_KEY"
+      [ -n "$cr_pass" ] || cr_pass=$(grep '^BACKUP_KEY=' "$CONF" 2>/dev/null | cut -d= -f2-)
+      ;;
+    *)
+      [ -n "$cr_b64" ] && cr_pass=$(printf '%s' "$cr_b64" | base64 -d 2>/dev/null)
+      [ -n "$cr_pass" ] || { err "请输入该备份的加密口令"; return 1; }
+      ;;
+  esac
+  [ -n "$cr_pass" ] || { err "本机备份密钥缺失，无法恢复快速备份"; return 1; }
+
+  cr_was=0
+  if get_pid >/dev/null 2>&1; then
+    cr_was=1
+    cmd_stop --quiet
+  fi
+  cr_log="$TMP_DIR/restore.out"
+  printf '%s\n' "$cr_pass" | ( magpie_env; exec "$BIN" restore "$cr_file" ) > "$cr_log" 2>&1
+  cr_rc=$?
+  cr_msg=$(strip_ansi < "$cr_log" 2>/dev/null)
+  if [ "$cr_rc" != "0" ]; then
+    case "$cr_msg" in
+      *"wrong passphrase"*|*"file was changed"*|*"passphrase"*)
+        cr_err="恢复失败：口令错误或备份文件已损坏" ;;
+      *"newer magpie"*)
+        cr_err="恢复失败：该备份由更新版本的 magpie 创建，请先更新内核" ;;
+      *)
+        cr_last=$(printf '%s\n' "$cr_msg" | grep -v '^[[:space:]]*$' | tail -n 1)
+        cr_err="恢复失败：${cr_last:-未知错误}" ;;
+    esac
+    if [ "$cr_was" = "1" ]; then
+      cmd_start --no-open >/dev/null 2>&1
+    fi
+    save_error "$cr_err"
+    printf '错误：%s\n' "$cr_err"
+    return 1
+  fi
+  if [ "$cr_was" = "1" ]; then
+    cmd_start --no-open >/dev/null 2>&1
+  fi
+  rm -f "$ERRFILE" 2>/dev/null
+  printf '恢复成功：%s\n' "$cr_name"
+  [ -n "$cr_msg" ] && printf '%s\n' "$cr_msg"
+  return 0
+}
+
+cmd_remove_backup() {
+  rb_name="${1:-}"
+  case "$rb_name" in
+    ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
+  esac
+  case "$rb_name" in
+    *.mpb) ;;
+    *) err "备份文件名无效"; return 1 ;;
+  esac
+  rb_file="$BACKUP_DIR/$rb_name"
+  [ -f "$rb_file" ] || { err "备份文件不存在：$rb_name"; return 1; }
+  rm -f "$rb_file" 2>/dev/null
+  printf '已删除备份：%s\n' "$rb_name"
+  return 0
+}
+
+# 将安装包内置的内核同步到数据目录（安装/升级时由 customize.sh 调用）
+cmd_sync_bundled() {
+  ensure_conf
+  load_conf
+  sb_src="$MODULE_DIR/bin/magpie"
+  [ -s "$sb_src" ] || { printf '模块安装包未内置内核\n'; return 0; }
+  sb_new=""
+  if [ -s "$MODULE_DIR/kernel.version" ]; then
+    sb_new=$(tr -d ' \r\n' < "$MODULE_DIR/kernel.version" 2>/dev/null)
+  fi
+  sb_cur=$(current_version)
+  sb_new_t=$(printf '%s' "$sb_new" | sed 's/^[vV]//')
+  sb_cur_t=$(printf '%s' "$sb_cur" | sed 's/^[vV]//')
+  if [ -x "$BIN" ] && [ -s "$BIN" ] && [ -n "$sb_new_t" ] && [ -n "$sb_cur_t" ]; then
+    if [ "$sb_new_t" = "$sb_cur_t" ]; then
+      printf '内置内核与已安装版本一致（%s），无需覆盖\n' "$(fmt_ver "$sb_cur")"
+      return 0
+    fi
+    if ver_gt "$sb_cur" "$sb_new"; then
+      printf '已安装内核 %s 比内置版本 %s 更新，保留现有内核\n' "$(fmt_ver "$sb_cur")" "$(fmt_ver "$sb_new")"
+      return 0
+    fi
+  fi
+  sb_was=0
+  if get_pid >/dev/null 2>&1; then
+    sb_was=1
+    cmd_stop --quiet
+  fi
+  if cp -f "$sb_src" "$BIN.sb.$$" 2>/dev/null && chmod 755 "$BIN.sb.$$" 2>/dev/null && mv -f "$BIN.sb.$$" "$BIN" 2>/dev/null; then
+    if [ -n "$sb_new" ]; then
+      printf '%s\n' "$sb_new" > "$VERSION_FILE" 2>/dev/null
+      chmod 600 "$VERSION_FILE" 2>/dev/null
+    else
+      rm -f "$VERSION_FILE" 2>/dev/null
+    fi
+    printf '已部署内置内核 %s\n' "$(fmt_ver "$sb_new")"
+  else
+    rm -f "$BIN.sb.$$" 2>/dev/null
+    printf '内置内核部署失败，请在 WebUI 的「内核更新」中手动下载\n'
+    return 1
+  fi
+  if [ "$sb_was" = "1" ]; then
+    cmd_start --no-open >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+cmd_update_bg() {
+  ub_force=""
+  for a in "$@"; do
+    [ "$a" = "--force" ] && ub_force="--force"
+  done
+  ensure_conf
+  load_conf
+  if [ -d "$LOCK_DIR" ] || update_running >/dev/null 2>&1; then
+    if update_running >/dev/null 2>&1 || lock_pid_alive >/dev/null 2>&1; then
+      err "已有更新任务正在进行，请稍候"
+      return 1
+    fi
+    # 上次更新进程已不存在，清理残留锁
+    rm -rf "$LOCK_DIR" 2>/dev/null
+    rm -f "$UPD_PID" 2>/dev/null
+  fi
+  write_progress STARTING "正在准备更新" 0 0
+  # 彻底脱离 WebUI 的 root shell 会话：新会话 + 关闭继承的额外文件描述符，
+  # 避免更新进程占用 WebUI 的命令输出通道导致页面卡死或退出后无法重新进入
+  if have setsid; then
+    setsid sh "$0" update $ub_force >> "$LOG_DIR/update.log" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  elif have nohup; then
+    nohup sh "$0" update $ub_force >> "$LOG_DIR/update.log" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  else
+    sh "$0" update $ub_force >> "$LOG_DIR/update.log" 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  fi
+  ub_bg=$!
+  printf '%s\n' "$ub_bg" > "$UPD_PID" 2>/dev/null
+  printf '已开始后台更新，请稍候\n'
+  return 0
+}
+
+cmd_import() {
+  im_src="${1:-}"
+  ensure_conf
+  [ -n "$im_src" ] || { err "请填写备份文件路径"; return 1; }
+  case "$im_src" in
+    /*) ;;
+    *) err "请填写完整的文件路径，例如 /sdcard/Download/magpie.mpb"; return 1 ;;
+  esac
+  case "$im_src" in
+    *..*) err "文件路径无效"; return 1 ;;
+  esac
+  case "$im_src" in
+    /sdcard/*|/storage/emulated/*|/data/media/*|/mnt/*|/data/local/tmp/*) ;;
+    *) err "为保证安全，仅支持从 /sdcard、/storage/emulated、/data/media、/data/local/tmp 导入备份"; return 1 ;;
+  esac
+  [ -f "$im_src" ] || { err "找不到该文件，请检查路径是否正确"; return 1; }
+  [ -s "$im_src" ] || { err "文件内容为空，无法导入"; return 1; }
+  case "$(basename "$im_src" 2>/dev/null)" in
+    *.mpb) ;;
+    *) err "只能导入 .mpb 格式的 magpie 备份文件"; return 1 ;;
+  esac
+  im_sz=$(file_size "$im_src")
+  if [ "$im_sz" -gt 2147483648 ]; then
+    err "备份文件超过 2GB，无法导入"
+    return 1
+  fi
+  im_ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+  im_dst="$BACKUP_DIR/upload-$im_ts-$$.mpb"
+  if ! cp -f "$im_src" "$im_dst" 2>/dev/null; then
+    rm -f "$im_dst" 2>/dev/null
+    err "导入失败：无法读取该文件，请确认路径正确且文件可读"
+    return 1
+  fi
+  chmod 600 "$im_dst" 2>/dev/null
+  printf '已导入到本机备份列表：%s（%s）\n' "$(basename "$im_dst")" "$(fmt_size "$im_sz")"
+  return 0
+}
+
+cmd_export() {
+  ex_name="${1:-}"
+  ensure_conf
+  case "$ex_name" in
+    ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
+  esac
+  case "$ex_name" in
+    *.mpb) ;;
+    *) err "备份文件名无效"; return 1 ;;
+  esac
+  [ -f "$BACKUP_DIR/$ex_name" ] || { err "备份文件不存在：$ex_name"; return 1; }
+  ex_dst=""
+  for ex_dir in /data/media/0/Download /storage/emulated/0/Download /sdcard/Download; do
+    if mkdir -p "$ex_dir" 2>/dev/null && [ -d "$ex_dir" ] && cp -f "$BACKUP_DIR/$ex_name" "$ex_dir/$ex_name" 2>/dev/null; then
+      chmod 644 "$ex_dir/$ex_name" 2>/dev/null
+      ex_dst="$ex_dir/$ex_name"
+      break
+    fi
+  done
+  [ -n "$ex_dst" ] || { err "导出失败：无法写入系统下载目录，请检查存储空间"; return 1; }
+  printf '已导出到：%s\n' "$ex_dst"
+  return 0
+}
+
+# ---------- 设置 / 日志 / 进度 ----------
+
+cmd_set() {
+  st_key="${1:-}"
+  st_val="${2:-}"
+  ensure_conf
+  case "$st_key" in
+    AUTOSTART|AUTO_UPDATE)
+      case "$st_val" in
+        0|1) ;;
+        *) err "参数无效：$st_key 只能为 0 或 1"; return 1 ;;
+      esac
+      set_conf_key "$st_key" "$st_val"
+      ;;
+    PAGE_PORT)
+      case "$st_val" in
+        ''|*[!0-9]*) err "端口必须是数字"; return 1 ;;
+      esac
+      if [ "$st_val" -lt 1024 ] || [ "$st_val" -gt 65535 ]; then
+        err "端口范围应为 1024–65535"
+        return 1
+      fi
+      set_conf_key PAGE_PORT "$st_val"
+      ;;
+    GH_MIRROR)
+      st_val=$(printf '%s' "$st_val" | tr -d ' \t\r\n')
+      if [ -n "$st_val" ]; then
+        case "$st_val" in
+          http://*|https://*) ;;
+          *://*) err "镜像地址需以 http:// 或 https:// 开头"; return 1 ;;
+          *) st_val="https://$st_val" ;;
+        esac
+        case "$st_val" in
+          *[!A-Za-z0-9:/._~%-]*) err "镜像地址包含不支持的字符"; return 1 ;;
+        esac
+        case "$st_val" in
+          */) ;;
+          *) st_val="$st_val/" ;;
+        esac
+      fi
+      set_conf_key GH_MIRROR "$st_val"
+      ;;
+    *)
+      err "未知设置项：$st_key"
+      return 1
+      ;;
+  esac
+  load_conf
+  if [ "$st_key" = "PAGE_PORT" ]; then
+    if get_pid >/dev/null 2>&1; then
+      # 重启可能耗时数秒，放到后台执行，WebUI 用 action-status 轮询结果
+      action_launch restart
+      printf '设置已保存，服务正在新端口重启…\n'
+      return 0
+    fi
+  fi
+  printf '设置已保存\n'
+  return 0
+}
+
+cmd_log() {
+  ensure_conf
+  if [ -f "$LOG" ] && [ -s "$LOG" ]; then
+    log_tail "${1:-120}"
+  elif [ -f "$LOG.prev" ] && [ -s "$LOG.prev" ]; then
+    printf '（当前日志为空，以下为上一次运行日志）\n'
+    tail -n "${1:-120}" "$LOG.prev" 2>/dev/null | strip_ansi
+  else
+    printf '暂无日志\n'
+  fi
+  return 0
+}
+
+# 判断更新进程（由 update / update-bg 启动）是否仍在运行
+update_running() {
+  ur_pid=""
+  if [ -f "$UPD_PID" ]; then
+    ur_pid=$(tr -d ' \r\n' < "$UPD_PID" 2>/dev/null)
+  fi
+  case "$ur_pid" in ''|*[!0-9]*) ur_pid="" ;; esac
+  if [ -n "$ur_pid" ] && kill -0 "$ur_pid" 2>/dev/null; then
+    ur_c=$(tr '\000' ' ' < "/proc/$ur_pid/cmdline" 2>/dev/null)
+    case "$ur_c" in
+      *magpie-ctl*) return 0 ;;
+    esac
+  fi
+  if lock_pid_alive >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+lock_pid_alive() {
+  la_pid=""
+  if [ -f "$LOCK_DIR/pid" ]; then
+    la_pid=$(tr -d ' \r\n' < "$LOCK_DIR/pid" 2>/dev/null)
+  fi
+  case "$la_pid" in ''|*[!0-9]*) la_pid="" ;; esac
+  [ -n "$la_pid" ] || return 1
+  kill -0 "$la_pid" 2>/dev/null || return 1
+  la_c=$(tr '\000' ' ' < "/proc/$la_pid/cmdline" 2>/dev/null)
+  case "$la_c" in
+    *magpie-ctl*) printf '%s\n' "$la_pid"; return 0 ;;
+  esac
+  return 1
+}
+
+# 进度状态：若处于进行中但更新进程已不在（被杀 / 退出了管理界面），视为中断
+effective_progress_state() {
+  ep_state="IDLE"
+  if [ -f "$PROGRESS" ]; then
+    ep_state=$(sed -n 's/^STATE=//p' "$PROGRESS" 2>/dev/null | head -n 1)
+  fi
+  case "$ep_state" in
+    STARTING|DOWNLOADING|VERIFYING|INSTALLING|RESTARTING)
+      if ! update_running >/dev/null 2>&1; then
+        ep_m=$(stat -c %Y "$PROGRESS" 2>/dev/null || echo 0)
+        ep_n=$(date +%s 2>/dev/null || echo 0)
+        case "$ep_m" in ''|*[!0-9]*) ep_m=0 ;; esac
+        case "$ep_n" in ''|*[!0-9]*) ep_n=0 ;; esac
+        if [ "$ep_n" -gt 0 ] && [ $((ep_n - ep_m)) -gt 20 ]; then
+          ep_state="ERROR"
+        fi
+      fi
+      ;;
+  esac
+  printf '%s' "$ep_state"
+}
+
+cmd_progress() {
+  if [ -f "$PROGRESS" ]; then
+    pr_raw=$(sed -n 's/^STATE=//p' "$PROGRESS" 2>/dev/null | head -n 1)
+    pr_state=$(effective_progress_state)
+    case "$pr_raw" in
+      STARTING|DOWNLOADING|VERIFYING|INSTALLING|RESTARTING)
+        if [ "$pr_state" = "ERROR" ]; then
+          printf 'STATE=ERROR\nMESSAGE=%s\nGOT=0\nTOTAL=0\n' "上次内核更新被中断（可能退出了管理界面或进程被系统清理），请重新点击更新"
+          return 0
+        fi
+        ;;
+    esac
+    cat "$PROGRESS" 2>/dev/null
+  else
+    printf 'STATE=IDLE\nMESSAGE=\nGOT=0\nTOTAL=0\n'
+  fi
+  return 0
+}
+
+cmd_version() {
+  ensure_conf
+  printf '当前内核：%s\n' "$(fmt_ver "$(current_version)")"
+  printf '最新版本：%s\n' "$(fmt_ver "$(latest_tag 2>/dev/null)")"
+  return 0
+}
+
+cmd_boot() {
+  ensure_conf
+  [ "$AUTOSTART" = "1" ] || return 0
+  if [ ! -x "$BIN" ] || [ ! -s "$BIN" ]; then
+    ensure_bundled_kernel >/dev/null 2>&1 || true
+  fi
+  [ -x "$BIN" ] && [ -s "$BIN" ] || return 0
+  if ! get_pid >/dev/null 2>&1; then
+    cmd_start --no-open >> "$LOG_DIR/boot.log" 2>&1
+  fi
+  if [ "$AUTO_UPDATE" = "1" ]; then
+    if have nohup; then
+      nohup sh "$0" auto-update >> "$LOG_DIR/auto-update.log" 2>&1 < /dev/null &
+    else
+      sh "$0" auto-update >> "$LOG_DIR/auto-update.log" 2>&1 < /dev/null &
+    fi
+  fi
+  return 0
+}
+
+cmd_uninstall_clean() {
+  cmd_stop --quiet >/dev/null 2>&1
+  # 兜底结束任何仍指向数据目录内核的残留进程（pid 文件丢失时也能清掉）
+  for up in $(all_pids 2>/dev/null); do
+    kill -9 "$up" 2>/dev/null
+  done
+  # 完全卸载：删除整个数据目录（内核、配置、备份、日志、home、data、tmp 全部清除）
+  rm -rf "$DATA_DIR" 2>/dev/null
+  return 0
+}
+
+usage() {
+  cat <<'EOF'
+magpie-ctl — Magpie 便捷模块控制脚本
+
+用法：sh magpie-ctl <命令> [参数]
+
+  action               模块卡片“执行”按钮：启动服务并打开 Web 界面；运行中再点则停止（缺内核时只提示，不自动下载）
+  start [--no-open]    启动 magpie 服务（默认自动打开浏览器）
+  stop                 停止服务
+  restart [--open]     重启服务
+  status               输出服务状态（key=value，供 WebUI 使用）
+  log [行数]           查看最近日志
+  progress             查看当前任务进度（供 WebUI 使用）
+  check-update [--force] [--quiet]   检查 GitHub Release 更新
+  update [--force]     下载、校验并安装最新内核（仅在用户确认后调用；--force 强制重装）
+  backup [口令B64]     备份配置（不传口令 = 本机快速备份）
+  backup-list          列出本机备份
+  restore <文件> [口令B64]  从备份恢复
+  remove-backup <文件> 删除备份
+  import <路径>        导入外部 .mpb 备份到本机备份列表
+  export <文件>        导出备份到手机下载目录
+  update-bg [--force]  后台下载并安装最新内核（供 WebUI 在用户确认后调用，进度见 progress）
+  sync-bundled         把安装包内置的内核同步到数据目录（由 customize.sh 调用）
+  set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR
+  init                 初始化目录与默认配置
+  version              显示当前/最新内核版本
+  boot-start           开机自启动入口（由 service.sh 调用）
+  auto-update          开机检查更新入口（仅提示，不自动下载；由 service.sh 调用）
+  uninstall-clean      卸载清理（由 uninstall.sh 调用）
+  wui <子命令> [参数]  供 WebUI 调用：把子命令输出编码成单行返回（含退出码），单条命令 20 秒超时兜底
+                      子命令：ping status progress backup backup-list restore-bg remove-backup import export
+                              start-bg stop-bg restart-bg action-status open update-bg set log
+                              check-update-bg check-result version
+  start-bg / stop-bg / restart-bg / restore-bg  后台执行服务操作并立即返回，结果用 action-status 查询
+  action-status        查询后台服务操作状态（STATE/CMD/PID/RC/OUT_B64）
+  check-update-bg [--force]  后台检查更新（供 WebUI 调用，结果用 check-result 读取）
+  check-result         读取后台检查更新结果
+EOF
+}
+
+# ---------- WebUI 命令桥 / 后台检查更新 ----------
+
+# WebUI 子命令分发表（由 cmd_wui 的独立子进程调用，也用于 __wui-run 入口）
+wui_dispatch() {
+  wd_sub="${1:-}"
+  [ $# -gt 0 ] && shift
+  case "$wd_sub" in
+    ping) cmd_ping "$@" ;;
+    status) cmd_status "$@" ;;
+    progress) cmd_progress "$@" ;;
+    backup) cmd_backup "$@" ;;
+    backup-list) cmd_backup_list "$@" ;;
+    restore-bg) cmd_restore_bg "$@" ;;
+    remove-backup) cmd_remove_backup "$@" ;;
+    import) cmd_import "$@" ;;
+    export) cmd_export "$@" ;;
+    start-bg) cmd_start_bg "$@" ;;
+    stop-bg) cmd_stop_bg "$@" ;;
+    restart-bg) cmd_restart_bg "$@" ;;
+    action-status) cmd_action_status "$@" ;;
+    open) cmd_open "$@" ;;
+    update-bg) cmd_update_bg "$@" ;;
+    set) cmd_set "$@" ;;
+    log) cmd_log "$@" ;;
+    check-update-bg) cmd_check_update_bg "$@" ;;
+    check-result) cmd_check_result "$@" ;;
+    version) cmd_version "$@" ;;
+    *) return 127 ;;
+  esac
+}
+
+# 供 WebUI 调用：sh magpie-ctl wui <子命令> [参数...]
+# 管理器的单参同步 exec(cmd) 只返回 stdout（KernelSU 甚至只返回最后一行，且拿不到退出码与 stderr），
+# 所以这里把子命令的退出码与合并后的输出（base64）编码成单独一行返回：
+#   __MPB1:<退出码>:<base64(UTF-8)>
+# 同时用 timeout 给每个子命令兜底：同步 exec 一旦不返回，WebView 的 JS 线程会永久冻结，
+# 因此任何子命令都必须有上限时间，超时就终止并把超时错误返回给页面。
+cmd_wui() {
+  ensure_dirs
+  wu_sub="${1:-}"
+  [ $# -gt 0 ] && shift
+  wu_file="$TMP_DIR/wui.$$.out"
+  : > "$wu_file" 2>/dev/null
+  # 显式白名单 + 分发，不依赖带引号的动态函数名（部分 sh 实现不支持）
+  case "$wu_sub" in
+    ping|status|progress|backup|backup-list|restore-bg|remove-backup|import|export|start-bg|stop-bg|restart-bg|action-status|open|update-bg|set|log|check-update-bg|check-result|version) wu_known=1 ;;
+    *) wu_known=0 ;;
+  esac
+  if [ "$wu_known" != "1" ]; then
+    wu_bad=$(printf '错误：未知的 WebUI 子命令 %s' "$wu_sub" | base64 2>/dev/null | tr -d '\r\n')
+    rm -f "$wu_file" 2>/dev/null
+    printf '__MPB1:1:%s\n' "$wu_bad"
+    return 0
+  fi
+  wu_rc=0
+  wu_to=20
+  if have timeout; then
+    timeout "$wu_to" sh "$0" __wui-run "$wu_sub" "$@" > "$wu_file" 2>&1
+    wu_rc=$?
+    case "$wu_rc" in
+      124|137|143)
+        printf '\n错误：命令执行超时（超过 %s 秒未完成），已终止\n' "$wu_to" >> "$wu_file"
+        wu_rc=124
+        ;;
+    esac
+  else
+    sh "$0" __wui-run "$wu_sub" "$@" > "$wu_file" 2>&1
+    wu_rc=$?
+  fi
+  wu_b64=$(base64 "$wu_file" 2>/dev/null | tr -d '\r\n')
+  rm -f "$wu_file" 2>/dev/null
+  case "$wu_rc" in ''|*[!0-9]*) wu_rc=1 ;; esac
+  printf '__MPB1:%s:%s\n' "$wu_rc" "$wu_b64"
+  return 0
+}
+
+cmd_ping() {
+  printf 'pong'
+  return 0
+}
+
+# 后台检查更新：立即返回，结果写入 $CHECK_OUT / $CHECK_DONE，由 check-result 读取
+cmd_check_update_bg() {
+  ensure_conf
+  cub_force=""
+  for a in "$@"; do
+    [ "$a" = "--force" ] && cub_force="--force"
+  done
+  rm -f "$CHECK_OUT" "$CHECK_DONE" "$CHECK_PID" 2>/dev/null
+  date +%s > "$CHECK_START" 2>/dev/null
+  if have setsid; then
+    setsid sh "$0" check-update-run $cub_force > /dev/null 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  elif have nohup; then
+    nohup sh "$0" check-update-run $cub_force > /dev/null 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  else
+    sh "$0" check-update-run $cub_force > /dev/null 2>&1 < /dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+  fi
+  printf '已开始检查更新\n'
+  return 0
+}
+
+cmd_check_update_run() {
+  ensure_conf
+  printf '%s\n' "$$" > "$CHECK_PID" 2>/dev/null
+  cmd_check_update "$@" > "$CHECK_OUT" 2>&1
+  cur_rc=$?
+  printf '%s\n' "$cur_rc" > "$CHECK_DONE.tmp.$$" 2>/dev/null
+  mv -f "$CHECK_DONE.tmp.$$" "$CHECK_DONE" 2>/dev/null
+  return 0
+}
+
+cmd_check_result() {
+  ensure_conf
+  if [ -f "$CHECK_DONE" ]; then
+    crc_rc=$(tr -d ' \r\n' < "$CHECK_DONE" 2>/dev/null)
+    case "$crc_rc" in ''|*[!0-9]*) crc_rc=1 ;; esac
+    printf 'STATE=DONE\nRC=%s\n' "$crc_rc"
+    [ -f "$CHECK_OUT" ] && cat "$CHECK_OUT" 2>/dev/null
+    return 0
+  fi
+  crc_pid=""
+  [ -f "$CHECK_PID" ] && crc_pid=$(tr -d ' \r\n' < "$CHECK_PID" 2>/dev/null)
+  case "$crc_pid" in ''|*[!0-9]*) crc_pid="" ;; esac
+  if [ -n "$crc_pid" ] && kill -0 "$crc_pid" 2>/dev/null; then
+    printf 'STATE=RUNNING\n'
+    return 0
+  fi
+  # 进程可能刚启动（pid 文件尚未写入）：开始后 6 秒内先当作进行中
+  crc_now=$(date +%s 2>/dev/null || echo 0)
+  crc_st=0
+  [ -f "$CHECK_START" ] && crc_st=$(tr -d ' \r\n' < "$CHECK_START" 2>/dev/null)
+  case "$crc_st" in ''|*[!0-9]*) crc_st=0 ;; esac
+  if [ "$crc_st" -gt 0 ] && [ "$crc_now" -gt 0 ] && [ $((crc_now - crc_st)) -lt 6 ]; then
+    printf 'STATE=RUNNING\n'
+    return 0
+  fi
+  printf 'STATE=DONE\nRC=1\n错误：检查更新进程意外退出，请重试\n'
+  return 0
+}
+
+# ---------- 入口 ----------
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  init) cmd_init "$@" ;;
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  restart) cmd_restart "$@" ;;
+  status) cmd_status "$@" ;;
+  open) cmd_open "$@" ;;
+  action) cmd_action "$@" ;;
+  boot-start) cmd_boot "$@" ;;
+  auto-update) cmd_auto_update "$@" ;;
+  check-update) cmd_check_update "$@" ;;
+  update) cmd_update "$@" ;;
+  progress) cmd_progress "$@" ;;
+  backup) cmd_backup "$@" ;;
+  backup-list) cmd_backup_list "$@" ;;
+  restore) cmd_restore "$@" ;;
+  remove-backup) cmd_remove_backup "$@" ;;
+  import) cmd_import "$@" ;;
+  export) cmd_export "$@" ;;
+  update-bg) cmd_update_bg "$@" ;;
+  sync-bundled) cmd_sync_bundled "$@" ;;
+  log) cmd_log "$@" ;;
+  set) cmd_set "$@" ;;
+  version) cmd_version "$@" ;;
+  uninstall-clean) cmd_uninstall_clean "$@" ;;
+  ping) cmd_ping "$@" ;;
+  wui) cmd_wui "$@" ;;
+  __wui-run) wui_dispatch "$@" ;;
+  __action-run) cmd_action_run "$@" ;;
+  check-update-bg) cmd_check_update_bg "$@" ;;
+  check-update-run) cmd_check_update_run "$@" ;;
+  check-result) cmd_check_result "$@" ;;
+  help|-h|--help) usage ;;
+  *)
+    printf '错误：未知命令 %s\n' "$cmd"
+    usage
+    exit 1
+    ;;
+esac
+exit $?

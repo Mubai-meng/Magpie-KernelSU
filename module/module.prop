@@ -1,0 +1,6 @@
+id=magpie_ksu
+name=Magpie 便捷模块
+version=v1.1.5
+versionCode=7
+author=Mubai-meng
+description=面向小白的 magpie 管理器：模块卡片一键启动/停止并由浏览器打开 Web 界面；自带 KSU WebUI，支持状态查看、配置备份与恢复、内核更新（仅提示，确认后才下载）；安装包内置最新发行版内核，可直接启动。兼容 Baka-SU / KernelSU / Magisk。

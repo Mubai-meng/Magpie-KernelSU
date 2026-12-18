@@ -1,0 +1,396 @@
+# Magpie 便捷模块（KSU / Baka-SU / Magisk）
+
+面向小白的 [magpie](https://github.com/yetone/magpie) 管理器：在 Baka-SU / KernelSU / Magisk 里点一下就能启动 magpie 服务并自动打开浏览器；附带 KSU WebUI，可视化查看服务状态、备份/恢复配置、检查更新（仅提示，确认后才下载）。
+
+> 适配说明：同时兼容 **Baka-SU**、**KernelSU** 与 **Magisk**。Baka-SU 与 KernelSU 均注入 `window.ksu` 与 `window.ksu_download` 两套 WebView 桥，且都支持模块卡片的 `action.sh`「执行」按钮。
+
+---
+
+## 一、功能特性
+
+| 功能 | 说明 |
+| --- | --- |
+| 模块卡片一键启动 | 在管理器模块页面点击「执行」按钮（`action.sh`）：未运行则启动并打开浏览器，运行中再点则停止（启动/停止循环） |
+| 安装包内置最新内核 | 打包时自动拉取官方最新 Release 的 `magpie-cli-android-arm64`，校验 SHA256 后打进安装包；安装时部署到数据目录，装完即可直接启动，无需联网下载 |
+| 手动补装内核 | 若安装包未内置内核（或内核被删除），**不会自动下载**：WebUI 会提示，用户点击「下载内核」并确认后才从 GitHub Release 下载并校验 SHA256 |
+| GitHub 加速镜像 | 设置里可填写镜像前缀（支持只填域名自动补全），下载内核、检查更新、获取校验文件全部走镜像并自动回退直连；WebUI 提供一键填入的推荐镜像 |
+| 浏览器自动跳转 | 启动成功后自动调用系统浏览器打开 `http://127.0.0.1:<端口>/?k=<密钥>` |
+| KSU WebUI | 状态展示、启动/停止/重启/打开页面、错误提示、运行日志、设置项 |
+| 配置快速备份 | 使用本机随机密钥加密，一键备份，无需输入口令，自动保留最近 5 份 |
+| 加密备份 / 导入恢复 | 自定义口令加密备份；支持恢复本机备份、导入外部 `.mpb` 备份、导出备份到手机下载目录 |
+| 内核更新检查 | 检查 GitHub Release 最新版本（结果缓存 6 小时），显示版本、发布时间、安装包大小 |
+| 内核更新 | 全部需要用户确认后才下载：手动一键更新（带进度条）或开机仅检查并提示（每天最多一次；下载失败/启动失败自动回滚旧版） |
+| 自启动 | `service.sh` 在 `late_start` 阶段启动服务（受设置里的「开机自启动」开关控制） |
+| 错误提示 | 启动失败自动归类原因（端口占用、密钥无效、文件损坏等）并在 WebUI 顶部横幅显示 |
+
+---
+
+## 二、模块目录结构
+
+```text
+module/
+├── module.prop              # 模块信息（id=magpie_ksu，版本 v1.1.5，作者 Mubai-meng）
+├── customize.sh             # 安装脚本：架构检查、建目录、设权限、生成初始配置
+├── action.sh                # 模块卡片「执行」按钮入口
+├── service.sh               # 开机自启动（late_start）
+├── uninstall.sh             # 卸载清理（停止进程并彻底删除 /data/adb/magpie 全部数据）
+├── bin/
+│   ├── magpie-ctl           # 核心控制脚本（sh，全部子命令）
+│   └── magpie               # 内置内核（magpie-cli-android-arm64，构建时自动下载；--no-bundle 构建时不存在）
+├── kernel.version           # 内置内核版本号（与 bin/magpie 同时生成）
+└── webroot/
+    └── index.html           # KSU WebUI（单文件，内嵌样式与脚本，无外部依赖）
+```
+
+打包产物：`dist/Magpie-KSU-v1.1.5.zip`（解压即模块根目录，可直接在管理器中「从本地安装」；已内置最新内核）。
+
+### 运行时数据目录（模块升级不丢数据）
+
+```text
+/data/adb/magpie/
+├── magpie                   # magpie 内核二进制（magpie-cli-android-arm64）
+├── magpie.prev              # 更新时的旧版备份（成功后自动删除）
+├── conf/module.conf         # 模块配置（AUTOSTART/AUTO_UPDATE/PAGE_PORT/GH_MIRROR/WEB_KEY/BACKUP_KEY/BACKUP_KEEP）
+├── run/                     # 运行状态：magpie.pid、progress、error.txt、version、latest.json、update.lock、update.pid
+├── logs/                    # magpie.log（上次日志 magpie.log.prev）、boot.log、auto-update.log、update.log
+├── backups/                 # 备份文件：quick-*.mpb（快速） / enc-*.mpb（加密） / upload-*.mpb（外部导入）
+├── home/                    # 作为 HOME 运行：配置在 home/.config/magpie，缓存 home/.cache/magpie
+├── data/                    # 便携模式目录（与内核同级存在 data/ 时 magpie 写入此目录）
+├── tmp/                     # 临时文件
+```
+
+> 模块安装目录（`/data/adb/modules/magpie_ksu`）在升级时会被整体替换，因此内核、配置、备份、日志都放在 `/data/adb/magpie`。
+
+---
+
+## 三、关键脚本与配置
+
+### 1. `module.prop`
+
+```properties
+id=magpie_ksu
+name=Magpie 便捷模块
+version=v1.1.5
+versionCode=7
+author=Mubai-meng
+description=面向小白的 magpie 管理器：模块卡片一键启动/停止并由浏览器打开 Web 界面；自带 KSU WebUI，支持状态查看、配置备份与恢复、内核更新（仅提示，确认后才下载）；安装包内置最新发行版内核，可直接启动。兼容 Baka-SU / KernelSU / Magisk。
+```
+
+### 2. `action.sh`（模块卡片「执行」）
+
+定位模块目录后执行 `sh magpie-ctl action`：
+- 服务已运行 → 停止服务（启动 / 停止二态循环）；
+- 服务未运行 → 启动服务（优先本地部署安装包内置内核，不联网；内核缺失时只提示去 WebUI 手动下载，不自动下载），成功后打开浏览器。
+- Baka-SU 执行时会注入 `MODPATH`、`KSU`、`BAKASU` 等环境变量；KernelSU 按脚本所在目录定位，两者都能正确找到 `bin/magpie-ctl`。
+
+### 3. `service.sh`（开机自启动）
+
+- 类型 `late_start`：等待 `sys.boot_completed=1`（最多 120 秒）后再延时 2 秒；
+- 后台执行 `magpie-ctl boot-start`：`AUTOSTART=1` 时静默启动服务（不打开浏览器）；
+- 若 `AUTO_UPDATE=1`，后台执行 `magpie-ctl auto-update`（24 小时节流）：**只检查版本并在页面提示「有新版本」，不会自动下载或安装**，需用户在 WebUI 确认后才更新。
+
+### 4. `customize.sh`（安装脚本）
+
+- 检查 CPU 架构必须为 `aarch64/arm64`（magpie 仅提供 android-arm64 内核）；
+- 创建 `/data/adb/magpie/{conf,run,logs,backups,tmp,home,data}`：`data` 与 `logs` 为 755，其余敏感目录（配置/备份/临时/运行/家目录）为 700；
+- 脚本 chmod 755，webroot 644；**不手动修改 SELinux 上下文**，由管理器安装流程统一处理；
+- 调用 `magpie-ctl init` 生成 `module.conf`（初始 `WEB_KEY`、`BACKUP_KEY` 为 32 位随机 hex，配置文件 umask 077 → 600）；
+- 若安装包内置了内核（`bin/magpie` + `kernel.version`）：chmod 755 后以 `MODDIR="$MODSRC"` 调用 `magpie-ctl sync-bundled` 部署到 `/data/adb/magpie/magpie`——已安装版本相同则跳过、已安装版本更新则保留现有内核、否则原子替换并写入 `run/version`（v1.1.3 修复：安装阶段模块位于 `/data/adb/modules_update/<id>`，此前 `MODULE_DIR` 默认指向 `/data/adb/modules/<id>` 导致找不到内置内核、误报「没有内核」）；
+
+### 5. `bin/magpie-ctl` 子命令
+
+```text
+action               模块卡片「执行」：启动服务并打开 Web 界面；运行中再点则停止（缺内核时只提示，不自动下载）
+start [--no-open]    启动 magpie 服务（默认自动打开浏览器）
+stop                 停止服务（先 TERM，12 秒后 KILL）
+restart [--open]     重启服务
+status               输出 key=value 状态（供 WebUI 使用）
+open                 在浏览器打开 magpie Web 界面
+log [行数]           查看最近日志
+progress             查看当前任务进度（供 WebUI 使用）
+check-update [--force] [--quiet]   检查 GitHub Release 更新
+update [--force]     下载、校验并安装最新内核（仅在用户确认后调用；--force 强制重装）
+update-bg [--force]  后台下载并安装最新内核（WebUI 在用户确认后调用，完全脱离当前会话，进度写 run/progress）
+sync-bundled         把安装包内置的内核同步到数据目录（由 customize.sh 调用）
+backup [口令B64]     备份配置（不传口令 = 本机快速备份）
+backup-list          列出本机备份（文件名|字节数|mtime|类型）
+restore <文件> [口令B64]  从备份恢复（自动停服务→恢复→按需重启）
+remove-backup <文件> 删除备份
+import <路径>        导入外部 .mpb 备份到本机备份列表
+export <文件>        导出备份到手机下载目录
+set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR
+init                 初始化目录与默认配置
+version              显示当前/最新内核版本
+boot-start           开机自启动入口（由 service.sh 调用）
+auto-update          开机检查更新入口（仅提示，不自动下载；由 service.sh 调用）
+uninstall-clean      卸载清理（由 uninstall.sh 调用，删除整个 /data/adb/magpie 数据目录）
+wui <子命令> [参数]  供 WebUI 调用：把子命令输出压成单行 __MPB1:<退出码>:<base64> 返回（含退出码与完整输出）；单条子命令 20 秒超时兜底
+                    子命令：ping status progress backup backup-list restore-bg remove-backup import export
+                            start-bg stop-bg restart-bg action-status open update-bg set log
+                            check-update-bg check-result version
+start-bg / stop-bg / restart-bg / restore-bg  后台执行启动/停止/重启/恢复并立即返回（供 WebUI 调用，避免同步 exec 长时间阻塞页面）
+action-status        查询后台服务操作状态：STATE=IDLE|RUNNING|DONE、CMD、PID、RC，完成时附 OUT_B64（输出 base64）
+check-update-bg [--force]  后台检查更新（WebUI 调用，立即返回；结果用 check-result 读取）
+check-result         读取后台检查更新结果（STATE=RUNNING 或 STATE=DONE + RC + 检查输出）
+ping                 连通性探测，输出 pong
+```
+
+#### 服务运行方式
+
+```sh
+HOME=/data/adb/magpie/home
+XDG_CONFIG_HOME=$HOME/.config  XDG_CACHE_HOME=$HOME/.cache
+XDG_DATA_HOME=$HOME/.local/share  XDG_STATE_HOME=$HOME/.local/state
+TMPDIR=/data/adb/magpie/tmp
+MAGPIE_WEB_KEY=<module.conf 中的 WEB_KEY>
+MAGPIE_NO_KEYCHAIN=1  NO_COLOR=1  TERM=dumb
+
+exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+```
+
+- 使用官方 `magpie-cli-android-arm64`（nogui 构建），同进程同时提供 Web 页面（默认 `127.0.0.1:3430`）与 AI 网关（`http://127.0.0.1:3425`，即 `--gateway`）；
+- `MAGPIE_WEB_KEY` 固定后，浏览器登录状态可跨重启保持；页面地址为 `http://127.0.0.1:<端口>/?k=<WEB_KEY>`；
+- 启动后轮询端口是否监听（最长 30 秒），失败时根据日志关键词归类错误并写入 `run/error.txt`。
+
+#### 内核更新流程
+
+1. 获取版本信息按三级回退：直连 `https://api.github.com/repos/yetone/magpie/releases/latest` → 走「GitHub 加速镜像」的 API → 读取 `releases/latest` 的重定向地址解析 tag（兼容不支持 API 的镜像），结果缓存 6 小时；
+2. 比较版本号选取资产 `magpie-cli-android-arm64`，写入 `run/progress`（STATE/MESSAGE/GOT/TOTAL）供 WebUI 轮询；
+3. 下载候选顺序为「镜像优先、直连回退」（未填镜像则直连），每个源失败自动换下一个；`--connect-timeout 6 --max-time 25`，长时间无数据（<1KB/s 持续 30 秒）自动断开重试；
+4. `SHA256SUMS` 同样多源获取并比对哈希（无 `sha256sum` 时仍要求校验文件存在且含该资产行）；
+5. 安装：旧内核移为 `magpie.prev` → 新内核 chmod 755 → 执行 `--version` 验证；
+6. 若服务原本运行则自动重启；启动失败自动回滚旧版并恢复服务；
+7. 成功写入 `run/version` 与 `run/last_update`，清空错误信息。
+
+#### 后台检查更新（v1.1.4）
+
+- WebUI 的「检查更新」不再同步阻塞等待网络（最长可达 25s×3 次尝试），改为 `check-update-bg --force` 起后台进程，结果写入 `run/check.out`，完成标记 `run/check.done`，进程号 `run/check.pid`，启动时间 `run/check.start`；
+- WebUI 每 700ms 轮询 `check-result`，最多 300 次（约 3.5 分钟）；脚本侧对「进程刚启动、pid 文件还没写入」有 6 秒宽限，不会把正常启动误判为「进程意外退出」；
+- 检查结果输出 `STATE=RUNNING` 或 `STATE=DONE` + `RC=<退出码>` + 原始检查输出，WebUI 据此展示版本信息或错误原因。
+
+#### 后台更新与 WebUI 恢复（v1.1.0 修复）
+
+- `update-bg` 通过 `setsid` 启动更新进程，并把 stdin 指向 `/dev/null`、关闭继承自 WebUI root shell 的 `3~9` 号文件描述符，彻底脱离当前会话——更新过程中退出 WebUI 不会占用 shell 输出通道，再次进入 WebUI 可正常操作和查看进度；
+- 更新进程 PID 写入 `run/update.pid`，锁目录 `run/update.lock` 内的 PID 只有在进程确实存活（`kill -0` 且 `/proc/<pid>/cmdline` 含 `magpie-ctl`）时才算有效，进程已消失的残留锁会自动清理；
+- 若进度文件仍处于 `STARTING/DOWNLOADING/VERIFYING/INSTALLING/RESTARTING`，但更新进程已不存在且进度文件超过 20 秒未更新，`status`/`progress` 会对外报告 `STATE=ERROR` 并提示「上次内核更新被中断（可能退出了管理界面或进程被系统清理），请重新点击更新」，WebUI 进入页面时也会自动发现并收尾，不再卡在进度条上。
+
+#### WebUI 白屏与主按钮修复（v1.1.1）
+
+- **白屏根因**：BakaSU/KernelSU 的 WebUI 执行接口 `ksu.exec` 是同步阻塞的（每次调用都要新建一个 root shell 并跑完命令才返回），
+  而页面原先在 `DOMContentLoaded` 里、首帧绘制之前就同步调用了 `ksu.exec`（`status`、`backup-list`），
+  WebView 渲染线程被卡住，表现为「点开 WebUI 一片白，几秒后才出来甚至被当成卡死」，每 4 秒的轮询也会周期性卡顿；
+- **修复**：
+  1. 启动改为「双 `requestAnimationFrame` + 250ms 定时器兜底」后再执行任何 `ksu` 调用，保证页面先画出首帧；
+  2. 改用 `ksu.spawn` 异步执行命令（回调走 `stdout.emit('data')` / `emit('exit')`），命令再慢也不阻塞渲染与点击；
+     首次启动先探测 `spawn` 是否可用，不可用自动退回同步 `exec`；
+  3. 每条命令都有超时（普通 60 秒、检查更新 240 秒），超时会给出明确提示而不是无限等待；
+  4. 页面增加 `window.onerror` 兜底：脚本异常时在顶部错误横幅显示原因，不再只看到空白；
+  5. 状态轮询从 4 秒放宽到 8 秒，减少无谓的 shell 创建；
+  6. `magpie-ctl status` 顺手清理上次被中断的更新残留：超过 60 秒且无更新进程的 `run/update.lock`、`run/update.pid`，
+     以及超过 10 分钟的半截 `run/magpie.download`（都在确认没有更新进程时才删除）；
+- **主按钮**：同一按钮循环「启动 ↔ 停止」——未运行时显示「启动服务」（未装内核时为「下载内核并启动」），
+  运行中变为红色「停止服务」，点一下就停；「打开 Web 界面」拆成独立次级按钮，与「重启」并排显示。
+
+#### v1.1.2：修复「一直显示正在读取、按钮点不动」与浏览器乱跳
+
+- **根因**：BakaSU / KernelSU 的 `ksu.spawn(command, args, options, callback)` 中 `args` 形参是 **字符串**，
+  管理器内部用 `JSONArray(args)` 解析（KernelSU 官方 js 封装就是 `JSON.stringify(args)`）。
+  v1.1.1 误把 JS 数组直接传了进去，桥接时参数被丢弃 → `spawn` 的回调永远不返回，
+  页面停在「正在读取…」，后续命令也排不上队，按钮自然没反应；
+- **修复**：两处 `ksu.spawn` 都改为 `JSON.stringify(['-c', shellQuote(cmd)])`，与官方用法一致；
+- **不再乱跳浏览器**：在 WebUI 里点「启动服务」改为执行 `magpie-ctl start --no-open`，
+  服务在后台启动后留在当前页面刷新状态，需要浏览器时点「打开 Web 界面」；
+- **模块卡片「执行」按钮改为启动 / 停止循环**：未运行时启动服务（并自动打开浏览器），
+  运行中再点一次则停止服务，再点又启动，不再每次只是打开浏览器。
+
+#### v1.1.3：修复「内置内核被当成没有内核、自动开始更新」，所有下载/更新改为确认后执行
+- **根因 1（误报没有内核）**：`customize.sh` 安装阶段模块文件位于 `/data/adb/modules_update/<id>`（`MODPATH`/`MODSRC`），
+  而 `magpie-ctl` 的 `MODULE_DIR` 默认写死 `/data/adb/modules/<id>`，`sync-bundled` 在那里找不到 `bin/magpie`，
+  内置内核没被部署到 `/data/adb/magpie/magpie`；`status` 又只检查该文件是否存在 → `KERNEL_INSTALLED=0` → 页面提示没有内核并开始自动下载；
+- **根因 2（自动下载）**：`doStart()` 在未安装内核时直接 `beginUpdate()`；`magpie-ctl start` 缺内核时直接 `cmd_update`；
+  `auto-update` 开机检查到新版后直接 `sh $0 update`，全部没有用户确认；
+- **修复**：
+  1. `magpie-ctl` 的 `MODULE_DIR` 优先按脚本自身位置解析（`$0/..` 下有 `module.prop` 即为模块目录），
+     `customize.sh` 额外传 `MODDIR="$MODSRC"`，安装时即可正确部署内置内核；
+  2. `status` 把「模块内置了 `bin/magpie`」也视为 `KERNEL_INSTALLED=1`，版本回退显示 `kernel.version`；
+  3. `start`/`boot-start` 缺内核时先纯本地复制内置内核（不联网），仍缺失则只输出提示「请在 WebUI 下载」并失败退出，**不再自动下载**；
+  4. `auto-update` 只检查版本并写日志提示，不再调用 `update`；设置项改名为「开机自动检查更新（仅提示）」；
+  5. WebUI 中「启动服务 / 下载内核 / 立即更新 / 重装当前版本」在真正下载前一律弹出确认框（取消则什么都不做）；
+     状态还没读取完成时按钮禁用，点击也只会提示「正在读取模块状态」，不会因为 `KERNEL_INSTALLED` 未定义而误触发下载；
+  6. 模块卡片「执行」按钮缺内核时同样只提示，不发 HTTP 请求。
+
+#### v1.1.4：修复「WebUI 一直停在正在读取 / 按钮全部点不动」，命令桥改为单参同步 exec + 单行 base64 载荷
+
+- **根因**：Baka-SU / KernelSU 的 `WebViewInterface` 所有异步回调（`exec(cmd, options, cb)` 与 `spawn`）都是通过 `webView.post { webView.loadUrl("javascript: ...") }` 把 JS 当 URL 注入来投递的。这条注入路径在部分管理器/系统 WebView 版本上不生效（或被打断），回调永远不送达 → Promise 永不 settle → 页面永久停在「正在读取…」占位；v1.1.3 又用 `statusLoaded` 门控所有按钮，于是「服务状态 / 内核更新 / 配置备份」三块全部卡死、按钮全灰；
+- **修复**：改用 Baka-SU 与 KernelSU **都提供、且不经过 loadUrl 注入**的单参同步 `exec(cmd): String`：
+  1. `magpie-ctl` 新增 `wui <子命令> [参数]`：把子命令 stdout+stderr 合并重定向到临时文件，用 base64 编码，最终只输出**一行** `__MPB1:<退出码>:<base64(UTF-8)>`（KernelSU 的 `ShellUtils.fastCmd` 只返回 stdout 最后一行，所以必须压成单行；`__MPB1:` 标记行也可被 libsu 的结束标记机制正确剥离）；
+  2. WebUI 启动时先探测 `window.ksu.exec('echo __mp_sync_probe_ok')` 是否返回字符串：是则走同步 exec，把返回文本从最后一行向前匹配 `^__MPB1:(-?\d+):([A-Za-z0-9+/=]*)$` 解码出完整 stdout 与退出码；否则才回退到 `ksu.spawn`（args 必须 `JSON.stringify`）或 `exec(cmd, options, cb)` 回调式桥接，三者统一过同一解码器；
+  3. 同步调用前用双 `requestAnimationFrame` + 60ms 兜底让出一帧，先画出「正在…」再进入阻塞调用；
+  4. 状态门控拆分 `bootDone`（首次尝试已结束）与 `statusLoaded`（真正拿到状态）：按钮只在 `busy || !bootDone` 时禁用，读取失败也会立刻放开按钮并在顶部横幅显示原因；`refreshStatus` 成功且尚未加载备份列表时自动补拉 `backup-list`（自愈）；
+  5. 进度轮询增加空转早退（连续 3 拍未见活跃状态才收尾），区分「内核更新完成」与「已是最新版本，无需更新」；`progress` 返回非 0 时立刻停轮询并报错；
+  6. 页面增加 `unhandledrejection` 监听写入顶部错误横幅；
+  7. 8 秒状态轮询在输入框聚焦时跳过，避免同步 exec 阻塞打断输入；
+  8. `check-update` 改为后台任务 + 轮询（见上「后台检查更新」），不再同步阻塞页面。
+
+#### v1.1.5：修复真机「服务状态等三块仍不显示 + 点启动服务直接卡死」
+
+- **现象**：v1.1.4 装到真机（Baka-SU v4.2.0-rc3 / OnePlus PLK110 / Android 17）后，WebUI 的服务状态、内核更新、备份列表仍停在占位，点「启动服务」整页卡死（按钮无反应、日志无崩溃/ANR）。
+- **根因**：v1.1.4 改成了单参同步 `ksu.exec(cmd)`（`@JavascriptInterface` 同步方法，WebView 的 JS 执行线程要一直等到命令返回）。`status` 子命令在第一次输出前会调用 `latest_tag()` 解析 `/data/adb/magpie/run/latest.json`，旧实现是
+  `sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'`。
+  GitHub API 的 `releases/latest` 响应是 **54KB 的单行 JSON**，Android toybox `sed` 在这条带首尾 `.*` 的回溯型正则上发生灾难性回溯：`sed` 进程长期占着 CPU 空转（真机进程快照：`sed` 状态 `R`、`head -n 1` 阻塞在 `pipe_read`），`status` 永不返回 → 同步 `ksu.exec` 永不返回 → WebView 的 JS 线程被永久占住，于是状态读不出来、任何按钮都点不动（表现为「点启动服务就卡死」）。同一组 `latest_*` 函数还被 `fetch_latest`、`check-update`、`cmd_version`、`auto-update` 调用，属于全局隐患；另外旧 `latest_asset_size` 用 `tr '{' '\n'` 切分，资产对象里 `name` 与 `size` 之间隔着 uploader 子对象，实际上永远取不到大小。
+- **修复**：
+  1. `latest_tag` / `latest_published` / `latest_asset_url` / `latest_asset_size` 全部改为**线性解析**（去空白 + 字面量 `grep -o` / `tr ',' '\n'` 定位后取字段，无回溯正则）：`json_str_field` 取字符串字段；资产 URL 用 `"browser_download_url":"[^"]*magpie-cli-android-arm64"` 字面量匹配；资产大小按逗号拆行后在目标 `"name"` 行之后 40 行窗口内取第一个 `"size"`（uploader 子对象内无 `size` 字段）。已用真实 54KB 响应样本与最小 JSON 验证（tag/published/url/size 全部正确，耗时约 0.2 秒）；
+  2. 脚本彻底移除对 `awk` 的依赖（`fmt_size`、`set_conf_key`、`sha256_of`、`ver_gt`、`current_version`、`check-update` 输出、`cmd_version` 改用纯 shell 或 `sed`/`cut`/`second_field` 实现），避免部分 root 环境缺少 `awk`；
+  3. `wui` 增加**外层超时兜底**：`cmd_wui` 先做 20 项子命令白名单校验，再用 `timeout 20 sh "$0" __wui-run <子命令>` 执行（无 `timeout` 时降级直接执行）；退出码 124/137/143 统一视为超时，追加「错误：命令执行超时（超过 20 秒未完成），已终止」并返回 124，保证同步 exec 最坏也不会无限阻塞页面；
+  4. 耗时操作改为**后台执行 + 轮询**：新增 `start-bg` / `stop-bg` / `restart-bg` / `restore-bg`（内部 `action_launch` 用 `setsid`/`nohup` 脱离会话启动 `__action-run`，立即返回「正在…」）与 `action-status`（读 `run/action` 输出 `STATE=IDLE|RUNNING|DONE`、`CMD`、`PID`、`RC`，完成时带 `OUT_B64` 输出）；后台进程被系统杀掉（PID 不存在或超过 3 秒仍未写入 PID）时自动判定为 `DONE RC=1` 并提示「操作进程意外退出，请重试」，旧操作不会覆盖新操作的结果；
+  5. WebUI 的启动 / 停止 / 重启 / 恢复备份改为 `runAction(...)`：先调 `*-bg` 立即返回，再每 800ms 轮询 `action-status`（启动最多 60 秒、停止 30 秒、重启/恢复/改端口重启 90 秒），按钮期间保持禁用与「正在…」文案，完成后刷新状态；服务运行时修改端口改为保存后在后台重启到新端口并自动等待刷新；
+  6. `usage` 帮助与 README 同步补充新的 `wui` 子命令与后台操作说明。
+- **验证**：`sh -n` 全脚本 + `node new Function` JS 语法通过；真实 GitHub JSON 样本验证 `latest_*` 四个字段；本机桩目录冒烟 `wui status/ping/version/action-status/start-bg/stop-bg/restart-bg/restore-bg/set PAGE_PORT` 与未知子命令、超时兜底、后台进程意外退出兜底全部符合预期；Node 仿真覆盖启动/停止/重启/恢复/改端口/检查更新/更新进度 7 条流程与同步 exec、回调、spawn 三种桥接路径。
+
+#### 备份 / 恢复
+
+- **快速备份**：`magpie backup --no-usage <file>`，口令为 `module.conf` 中的 `BACKUP_KEY`（自动管理，恢复无需输入）；文件名 `quick-<时间>-<pid>.mpb`，仅保留最近 `BACKUP_KEEP`（默认 5）份；
+- **加密备份**：WebUI 输入口令，口令经 base64 传给脚本（避免命令行明文与特殊字符问题），文件名 `enc-<时间>-<pid>.mpb`；
+- **恢复**：先校验文件名校验（只允许 `[A-Za-z0-9._-]` 且 `.mpb`），运行中先停止服务，恢复完成后按需重启服务；错误已映射为中文提示：
+  - 口令错误/文件损坏 →「恢复失败：口令错误或备份文件已损坏」
+  - 备份来自更新版本 →「恢复失败：该备份由更新版本的 magpie 创建，请先更新内核」
+- **导入 / 导出**：WebUI 可把 `/sdcard/Download/*.mpb` 等路径的备份导入到本机列表，也可把备份导出回手机下载目录。
+
+### 6. `webroot/index.html`（KSU WebUI）
+
+- 单文件实现，不依赖任何外部资源，离线可用；
+- 调用 `sh /data/adb/modules/magpie_ksu/bin/magpie-ctl wui <子命令>`：优先走管理器**单参同步** `window.ksu.exec(cmd)`（Baka-SU 与 KernelSU 都提供，不经过 `loadUrl("javascript: ...")` 回调注入，最可靠）；返回文本是单行 `__MPB1:<退出码>:<base64>`，由 `decodePayload()` 解出完整 stdout 与退出码。启动时先用 `echo __mp_sync_probe_ok` 探测同步 exec 是否可用，不可用时才回退 `window.ksu.spawn()`（args 传 `JSON.stringify([...])`，带超时）或 `exec(cmd, options, callback)` 回调式；同步调用前会先让出一帧，避免「正在…」文案来不及绘制；
+- 通过 `window.ksu_download.openExternal(url)` 作为无法 `am start` 时的浏览器跳转兜底；
+- 页面内容：
+  - **服务状态**：运行状态、PID、内核版本、Web 端口、Web 界面地址、AI 网关地址；主按钮在「启动服务（未安装内核时为下载内核并启动）／停止服务」之间循环切换，
+    运行中另显示「打开 Web 界面」「重启」两个次级按钮；
+  - **内核更新**：当前版本、最新版本、发布时间、安装包大小、上次检查/更新时间；「检查更新」「立即更新 / 下载内核 / 重装当前版本」；更新时显示进度条与下载字节；上次更新被中断时自动显示错误提示并允许重新更新；
+  - **配置备份与恢复**：快速备份、口令加密备份、备份列表（恢复 / 导出 / 删除）、导入外部备份路径；
+  - **设置**：开机自启动、开机自动检查更新（仅提示，不自动下载）、Web 端口、GitHub 加速镜像（提供 `gh-proxy.org` / `gh-proxy.com` / `fastgit.cc` / `xsadwsd.kdns.fr` 一键填入按钮）；
+  - **运行日志**：最近 150 行 `magpie.log`；
+  - **错误提示**：顶部横幅显示最近一次失败原因，可点「知道了」关闭；操作结果以 toast 提示。
+
+---
+
+## 四、权限与自启动处理
+
+| 项目 | 处理方式 |
+| --- | --- |
+| 数据目录权限 | `/data/adb/magpie` 下配置/备份/临时/家目录 700，日志与便携 data 目录 755；模块以 root 运行 |
+| 配置文件 | `module.conf` umask 077 创建并 chmod 600；内含 `WEB_KEY`、`BACKUP_KEY`（各 32 位随机 hex） |
+| 备份文件 | 创建后 chmod 600 |
+| 模块脚本 | `action.sh`、`service.sh`、`uninstall.sh`、`customize.sh`、`bin/magpie-ctl` 均 chmod 755 |
+| WebUI 文件 | `webroot/` 755，`index.html` 644；SELinux 上下文交由管理器安装时处理，不手动 `chcon` |
+| 开机自启动 | `service.sh`（KSU 自动以 `late_start` 阶段执行）等待开机完成后后台启动；可在 WebUI 设置中关闭 `AUTOSTART` |
+| 自动检查 | `AUTO_UPDATE=1` 时开机后后台检查 GitHub，24 小时内只检查一次并仅在页面提示有新版本；**不会自动下载**，用户确认后才更新（更新失败自动回滚） |
+| 卸载 | `uninstall.sh` 先停止服务并结束残留的 magpie 进程，再 **彻底删除整个 `/data/adb/magpie`**（内核、配置、备份、日志、home、data、tmp 全部清除），模块不留残余；用户主动导出到 `/sdcard/Download` 的 `.mpb` 备份属于用户文件，不会删除 |
+
+---
+
+## 五、安装与使用（Baka-SU / KernelSU / Magisk）
+
+### 安装
+
+1. 将 `dist/Magpie-KSU-v1.1.5.zip` 传到手机；
+2. 打开 **Baka-SU / KernelSU 管理器 → 模块 → 从本地安装**，选择该 zip；
+3. 安装完成后**重启手机**（让 `service.sh` 生效，首次也可不重启直接点「执行」）；
+4. 在模块列表中能看到「Magpie 便捷模块」。
+
+> Magisk 用户同样可在 Magisk App → 模块 → 从本地安装，`action.sh` 的「执行」按钮在 Magisk 中可用；WebUI 需要 KernelSU / Baka-SU 管理器提供的 WebView 环境。
+
+### 首次使用（最简流程）
+
+1. 在管理器模块页面点 **「执行」** 按钮；
+2. 安装包已内置官方 arm64 内核（安装时自动部署到 `/data/adb/magpie/magpie`），无需联网下载，直接启动服务；
+3. 启动成功后自动跳转到系统浏览器打开 magpie Web 界面（`http://127.0.0.1:3430/?k=<密钥>`）；
+4. 在 magpie 页面里按官方指引配置模型 API Key 即可使用。
+
+> 也可以从模块卡片的 **WebUI** 进入图形界面：内核已就绪时主按钮为 **「启动服务」**；若使用 `--no-bundle` 构建的包或内核确实缺失，主按钮显示为 **「下载内核并启动」**，点击后先弹确认框，确认后才带进度条下载，完成后自动启动并打开浏览器。
+
+### 模块卡片「执行」按钮的行为
+
+| 当前状态 | 点击「执行」的结果 |
+| --- | --- |
+| 服务未运行、内核已装 | 启动服务并打开浏览器 |
+| 服务未运行、内核未装 | 先本地部署安装包内置内核并启动；连内置内核都没有时只提示去 WebUI 下载，**不自动下载** |
+| 服务运行中 | 停止服务（再点一次「执行」即可重新启动） |
+
+> 「执行」按钮是启动 / 停止二态循环：未运行 → 启动并自动打开浏览器；运行中 → 停止服务。
+> 若设备上没有可用浏览器，启动时会提示手动访问脚本输出的地址。
+
+### WebUI 使用
+
+- **服务卡片**：查看状态与地址；主按钮在「启动服务 ↔ 停止服务」之间循环切换（在 WebUI 内启动不会跳外部浏览器，需要浏览器点「打开 Web 界面」），运行中另显示「打开 Web 界面 / 重启」。
+- **内核更新**：点「检查更新」获取最新 Release 信息；有新版时点「立即更新」并确认，进度条实时显示下载与校验；无新版时可「重装当前版本」修复内核。下载内核、更新、重装都会先弹确认框，取消则不会产生任何下载。
+- **配置备份**：
+  - 「快速备份」：一键完成，无需口令；恢复时直接点该备份的「恢复」并确认；
+  - 「加密备份」：先在输入框设置口令（至少 6 位）再点「加密备份」；恢复时需输入当时的口令；
+  - 「导入外部备份」：把 `.mpb` 文件放到手机「下载」目录，在 WebUI 填写完整路径（如 `/sdcard/Download/magpie.mpb`）→ 点「导入」→ 列表出现「外部导入」项 → 点「恢复」；
+  - 「导出」：把备份复制到手机下载目录，便于分享或长期保存；
+  - 「删除」：二次确认后删除该备份。
+- **设置**：开关「开机自启动」「开机自动检查更新」（仅提示，不自动下载）；修改 Web 端口（1024–65535，服务运行中会在后台自动重启到新端口并刷新状态）；填写 GitHub 加速镜像（可点推荐镜像按钮一键填入，或只填域名如 `gh-proxy.org`，保存时自动补全 `https://` 与末尾 `/`；留空为直连）。
+
+#### 推荐 GitHub 加速镜像
+
+| 镜像 | 说明 |
+| --- | --- |
+| `https://gh-proxy.org/` | 首选，API 与下载均可用 |
+| `https://gh-proxy.com/` | 备选，API 与下载均可用 |
+| `https://fastgit.cc/` | 下载较快，不支持 API（自动改用重定向方式取版本号） |
+| `https://xsadwsd.kdns.fr/` | 下载较快，不支持 API（同上） |
+| `https://tvv.tw/` | 备用 |
+| `https://github.ednovas.xyz/` | 备用 |
+
+> `ghfast.top`、`ghproxy.cc`、`gh.llkk.cc` 等镜像当前已失效或被限流，不要再填。镜像失效时换一个即可，留空则直连 GitHub。也可手动写入 `/data/adb/magpie/conf/module.conf` 的 `GH_MIRROR=` 行。
+- **运行日志**：点「刷新」查看最近运行日志，便于排查问题。
+
+### 常见问题
+
+| 现象 | 可能原因与处理 |
+| --- | --- |
+| 首次启动长时间停在下载 | 网络访问 GitHub 较慢：在 WebUI → 设置 → 点选推荐的「GitHub 加速镜像」后重试 |
+| 更新过程中退出 WebUI，再进入卡住或打不开 | v1.1.0 已修复：后台更新完全脱离 WebUI 会话；若更新被系统杀掉，重新进入 WebUI 会提示「上次内核更新被中断」并可直接重新点击更新 |
+| 打开 WebUI 白屏 / 很久才显示 / 页面卡住点不动 | v1.1.1 修复首帧阻塞，v1.1.2 修复 `ksu.spawn` 参数格式，v1.1.4 改为单参同步 `ksu.exec` + 单行 base64 载荷（不依赖 `loadUrl` 回调注入），并拆分 `bootDone`/`statusLoaded` 门控；v1.1.5 修复 `latest.json` 解析在 toybox `sed` 上回溯卡死。升级到 v1.1.5 即可，一般**不需要删任何文件**；如果升级后仍白屏，先强停管理器再重进，仍不行再卸载重装模块（注意：卸载会彻底删除 `/data/adb/magpie` 里的全部配置和备份，重装后需重新配置；覆盖安装升级则不会丢数据） |
+| 状态三块一直不显示 / 点「启动服务」整页卡死 | v1.1.5 已修复：旧版 `status` 用回溯型 `sed` 解析 54KB 单行 `latest.json`，Android toybox `sed` 灾难性回溯导致命令永不返回，同步 `ksu.exec` 把 WebView 的 JS 线程永久占住。现改为线性解析（不再依赖 `awk`/回溯正则）、`wui` 子命令 20 秒超时兜底，并把启动/停止/重启/恢复/改端口重启改为后台执行 + 轮询。升级到 v1.1.5 即可，无需删除任何数据 |
+| WebUI 一直停在「正在读取…」/ 按钮全部灰掉点不动 | v1.1.4 已修复：改用单参同步 `ksu.exec` + `__MPB1` 单行 base64 载荷，不再依赖 `loadUrl("javascript: ...")` 回调注入；读取失败也会放开按钮并在顶部横幅显示原因。升级到 v1.1.4 即可 |
+| 模块卡片「执行」按钮只启动不停止 / 每次点都跳浏览器 | v1.1.2 已改为启动 ↔ 停止循环：运行中点击会停止服务；WebUI 内点启动不再自动跳浏览器 |
+| 「检查更新」转圈很久 / 超时 | v1.1.4 改为后台检查 + 轮询，最长约 3.5 分钟；网络慢时在「设置」里选一个可用的 GitHub 加速镜像后重试 |
+| 启动后想停止服务 | 运行中主按钮会变成「停止服务」，再点一次即停止（同一按钮循环切换）；「打开 Web 界面」在旁边的独立按钮里 |
+| 提示「已有更新任务正在进行」 | 说明后台更新确实在跑，等进度条走完即可；若进程已不存在，脚本会校验 PID 并自动清理残留锁 |
+| 启动失败：端口已被占用 | 设置里换一个端口（如 3431）保存即可，服务会自动重启到新端口 |
+| 启动失败：内核缺失或损坏 | 在「内核更新」点「重装当前版本」重新下载 |
+| 恢复失败：口令错误或文件损坏 | 检查口令是否正确；加密备份口令遗失无法恢复，优先使用「快速备份」 |
+| 恢复失败：备份由更新版本的 magpie 创建 | 先更新内核，再恢复该备份 |
+| 浏览器没有自动打开 | 手动复制 WebUI 上的「Web 界面地址」到浏览器打开（地址内已含密钥） |
+| Web 界面要求重新输入密钥 | 密钥保存在 `/data/adb/magpie/conf/module.conf` 的 `WEB_KEY`，正常情况无需手动输入；浏览器清除登录态后用带 `?k=` 的完整地址访问即可 |
+
+---
+
+## 六、已知限制
+
+- 仅支持 **arm64（aarch64）Android** 设备（上游只发布 `magpie-cli-android-arm64`）；
+- 下载的是上游 `nogui` 构建，Web 页面与 AI 网关由同一个 `magpie web --gateway` 进程提供，不包含桌面 GUI 截图等能力；
+- 自动更新依赖 GitHub API 可达；API 触发频率限制时会提示稍后重试（缓存 6 小时可减少请求）；
+- 默认构建会内置 magpie 内核二进制（约 105 MB，`--no-bundle` 可关闭）；未内置时首次使用或重装需在线下载并做 SHA256 校验。
+- 内置内核为打包那一刻的最新 Release，之后有新版本可在 WebUI 点「检查更新 → 立即更新」升级。
+
+---
+
+## 七、构建（自动内置最新内核）
+
+仓库根目录的 `build.py` 负责「拉取最新内核 → 校验 → 打包」：
+
+```sh
+python build.py              # 默认：下载/复用缓存的最新 arm64 内核并打包到 dist/Magpie-KSU-v1.1.5.zip
+python build.py --offline    # 离线：只用 build_cache/ 里已下载的缓存，不访问网络
+python build.py --no-bundle  # 不内置内核（安装后再在线下载）
+python build.py --proxy http://127.0.0.1:2080   # 手动指定下载代理
+python build.py --proxy none                    # 强制直连，不走任何代理
+```
+
+**代理自动检测**：不传 `--proxy` 时，`build.py` 按「Windows 系统代理（注册表 ProxyEnable/ProxyServer）→ 环境变量 `HTTPS_PROXY/HTTP_PROXY` → 常见本地端口 2080/7890/7897/10808/10809/1080/8889/20171 → 直连」依次探测，每个候选先测 TCP 连通、再实测能否访问 github.com，只选真正可用的那个；调用 curl 时还会剥离环境里的代理变量（避免被 IDE/沙盒注入的失效代理劫持），单个源连续 30 秒低于 20KB/s 会自动放弃并换下一个源。实测经本机 Throne（127.0.0.1:2080）下载 105MB 内核约 14 秒（~7.5MB/s）。
+
+- 版本信息来源：`api.github.com/repos/yetone/magpie/releases/latest`，失败自动尝试镜像 API；结果缓存于 `build_cache/latest.json`；
+- 内核缓存：`build_cache/<tag>/magpie` 与 `SHA256SUMS`；命中且 SHA256 一致时直接复用，不重复下载；
+- 下载源优先级：直连 GitHub → `gh-proxy.org` → `gh-proxy.com` → `fastgit.cc` → `xsadwsd.kdns.fr`，逐个尝试并校验 SHA256；
+- 打包：写入 `module/bin/magpie` 与 `module/kernel.version`，zip 内 `bin/magpie` 等脚本带可执行权限位，打包后自动 `testzip` 校验并打印清单。

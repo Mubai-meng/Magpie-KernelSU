@@ -1,0 +1,2054 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Magpie 便捷模块</title>
+<style>
+  :root {
+    --bg: #f5f3f0;
+    --card: #fffdfb;
+    --text: #231f2b;
+    --muted: #7b7488;
+    --line: #ece6e0;
+    --accent: #6d4bd8;
+    --accent-2: #a24fd8;
+    --accent-ink: #ffffff;
+    --accent-soft: #efe9ff;
+    --ok: #188f5a;
+    --ok-soft: #e1f5ea;
+    --off: #8b8494;
+    --off-soft: #efecf2;
+    --danger: #d33c4c;
+    --danger-soft: #fdecee;
+    --warn: #a86400;
+    --warn-soft: #fff3dd;
+    --shadow: 0 1px 2px rgba(35, 31, 43, .04), 0 8px 24px rgba(35, 31, 43, .05);
+    --radius: 20px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14121a;
+      --card: #1d1a25;
+      --text: #f0ecf5;
+      --muted: #9c95aa;
+      --line: #2c2837;
+      --accent: #a78bfa;
+      --accent-2: #d08bfa;
+      --accent-ink: #1b1428;
+      --accent-soft: #2b2342;
+      --ok: #4ade80;
+      --ok-soft: #1a3327;
+      --off: #9c95aa;
+      --off-soft: #2a2634;
+      --danger: #f87171;
+      --danger-soft: #3a1d22;
+      --warn: #fbbf24;
+      --warn-soft: #3a2c14;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .25);
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Noto Sans SC", "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 14px 14px calc(28px + env(safe-area-inset-bottom));
+  }
+  .hidden { display: none !important; }
+
+  /* ---------- 顶部 ---------- */
+  .hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px;
+    border-radius: 24px;
+    background: linear-gradient(135deg, #5f44cf 0%, #8b4fd8 55%, #c05bd0 100%);
+    color: #fff;
+    box-shadow: 0 10px 28px rgba(95, 68, 207, .28);
+    margin-bottom: 14px;
+  }
+  .hero-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo {
+    width: 46px; height: 46px; flex: 0 0 46px;
+    border-radius: 15px;
+    background: rgba(255, 255, 255, .18);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 22px; letter-spacing: -.5px;
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, .25);
+  }
+  .hero h1 { margin: 0; font-size: 19px; line-height: 1.2; font-weight: 700; }
+  .hero .sub { margin: 2px 0 0; font-size: 12px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    background: rgba(255, 255, 255, .18);
+    color: #fff;
+  }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill-on .dot { background: #7dffb0; box-shadow: 0 0 0 3px rgba(125, 255, 176, .25); }
+  .pill-off .dot { background: #e3dcec; }
+  .pill-on { background: rgba(22, 150, 90, .45); }
+
+  /* ---------- 错误横幅 ---------- */
+  .banner {
+    display: flex; align-items: flex-start; gap: 10px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    border: 1px solid rgba(211, 60, 76, .28);
+    border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+    border-radius: 16px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .banner svg { flex: 0 0 18px; margin-top: 1px; }
+  .banner .b-text { flex: 1; word-break: break-word; }
+  .banner .b-close {
+    flex: 0 0 auto; border: 0; background: transparent; color: inherit;
+    font-size: 12px; font-weight: 600; padding: 2px 4px; cursor: pointer; opacity: .85;
+  }
+
+  /* ---------- 卡片 ---------- */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow);
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .sec-title {
+    display: flex; align-items: center; gap: 8px;
+    margin: 0; font-size: 15px; font-weight: 700;
+  }
+  .sec-title::before {
+    content: ""; width: 4px; height: 15px; border-radius: 3px;
+    background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  }
+  .sec-sub { font-size: 12px; color: var(--muted); }
+
+  /* ---------- 状态 ---------- */
+  .st-main {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--off-soft);
+    margin-bottom: 12px;
+    transition: background .25s;
+  }
+  .st-main.running { background: var(--ok-soft); }
+  .st-dot {
+    width: 11px; height: 11px; border-radius: 50%; flex: 0 0 11px;
+    background: var(--off);
+  }
+  .st-main.running .st-dot {
+    background: var(--ok);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 22%, transparent);
+  }
+  .st-title { font-size: 16px; font-weight: 700; line-height: 1.3; }
+  .st-desc { font-size: 12.5px; color: var(--muted); margin-top: 1px; word-break: break-word; }
+  .st-main.running .st-desc { color: color-mix(in srgb, var(--ok) 80%, var(--text)); }
+
+  .rows { display: flex; flex-direction: column; }
+  .row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 14px;
+    padding: 8px 0;
+    border-bottom: 1px dashed var(--line);
+  }
+  .row:last-child { border-bottom: 0; padding-bottom: 2px; }
+  .row .k { font-size: 12.5px; color: var(--muted); flex: 0 0 auto; }
+  .row .v {
+    font-size: 13px; font-weight: 500; text-align: right;
+    word-break: break-all; min-width: 0;
+  }
+  .row .v.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+  .row .v .chip { margin-left: 6px; }
+
+  .chip {
+    display: inline-flex; align-items: center;
+    padding: 1px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; line-height: 1.6;
+    background: var(--accent-soft); color: var(--accent);
+    white-space: nowrap;
+  }
+  .chip.ok { background: var(--ok-soft); color: var(--ok); }
+  .chip.warn { background: var(--warn-soft); color: var(--warn); }
+
+  /* ---------- 按钮 ---------- */
+  .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+  .btn {
+    appearance: none; border: 1px solid transparent;
+    height: 44px; padding: 0 18px;
+    border-radius: 14px;
+    font-family: inherit; font-size: 14px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    cursor: pointer;
+    transition: transform .08s ease, opacity .15s ease, background .15s ease, border-color .15s;
+    user-select: none;
+  }
+  .btn:active { transform: scale(.975); }
+  .btn:disabled { opacity: .5; pointer-events: none; }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: var(--accent-ink);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .btn-ghost {
+    background: transparent; color: var(--text);
+    border-color: var(--line);
+  }
+  .btn-soft {
+    background: var(--accent-soft); color: var(--accent);
+    border-color: transparent;
+  }
+  .btn-danger {
+    background: linear-gradient(135deg, #d6475a, #e0664f);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(214, 71, 90, .32);
+  }
+  .btn-danger-ghost {
+    background: transparent; color: var(--danger);
+    border-color: rgba(211, 60, 76, .30);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+  .btn-stop {
+    background: linear-gradient(135deg, #d6475a, #e0664f);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(214, 71, 90, .32);
+  }
+  .btn-grow { flex: 1 1 140px; }
+  .btn-sm { height: 34px; padding: 0 13px; font-size: 12.5px; border-radius: 10px; }
+
+  /* ---------- 更新进度 ---------- */
+  .prog {
+    margin-top: 12px;
+    padding: 12px 13px;
+    border-radius: 14px;
+    background: var(--accent-soft);
+  }
+  .prog-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12.5px; font-weight: 600; color: var(--accent);
+    margin-bottom: 8px;
+  }
+  .prog-head .p-left { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prog-head .p-right { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  .prog-bar {
+    height: 8px; border-radius: 999px; overflow: hidden;
+    background: rgba(127, 127, 127, .16);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    position: relative;
+  }
+  .prog-fill {
+    height: 100%; width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width .35s ease;
+  }
+  .prog-bar.indet .prog-fill {
+    width: 40% !important;
+    position: absolute; left: 0; top: 0;
+    animation: indet 1.2s ease-in-out infinite;
+  }
+  @keyframes indet {
+    0% { left: -40%; }
+    100% { left: 100%; }
+  }
+  .prog-bytes {
+    margin-top: 6px; font-size: 11.5px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .msg {
+    margin-top: 10px;
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.55;
+    word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .msg.error { color: var(--danger); }
+  .msg.ok { color: var(--ok); }
+
+  /* ---------- 表单 ---------- */
+  .field { margin-top: 12px; }
+  .field:first-of-type { margin-top: 0; }
+  .field label.f-label {
+    display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px;
+  }
+  .field .hint { font-size: 11.5px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+  .mirror-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .mirror-tips .tip-label { font-size: 11.5px; color: var(--muted); }
+  .chip-btn { border: 1px solid rgba(127, 127, 127, .30); background: transparent; color: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; line-height: 1.4; }
+  .chip-btn:active { opacity: .55; }
+  .inline { display: flex; gap: 8px; align-items: center; }
+  input[type="text"], input[type="password"], input[type="number"] {
+    flex: 1 1 auto; min-width: 0;
+    height: 44px; padding: 0 13px;
+    border-radius: 13px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit; font-size: 14px;
+    outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input::placeholder { color: var(--muted); opacity: .75; }
+  input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  input[type="number"] { -moz-appearance: textfield; }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+  /* ---------- 开关 ---------- */
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    padding: 11px 0;
+    border-bottom: 1px dashed var(--line);
+  }
+  .toggle-row:last-of-type { border-bottom: 0; }
+  .toggle-row .t-label { font-size: 14px; font-weight: 600; }
+  .toggle-row .t-hint { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+  .switch { flex: 0 0 auto; position: relative; width: 48px; height: 28px; }
+  .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
+  .switch .slider {
+    position: absolute; inset: 0;
+    border-radius: 999px;
+    background: var(--off-soft);
+    border: 1px solid var(--line);
+    transition: background .2s, border-color .2s;
+  }
+  .switch .slider::after {
+    content: "";
+    position: absolute; top: 2px; left: 2px;
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+    transition: transform .2s cubic-bezier(.3, .7, .4, 1.2);
+  }
+  .switch input:checked + .slider {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    border-color: transparent;
+  }
+  .switch input:checked + .slider::after { transform: translateX(20px); }
+  .switch input:disabled + .slider { opacity: .55; }
+
+  /* ---------- 备份列表 ---------- */
+  .bk-list { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+  .bk-item {
+    border: 1px solid var(--line);
+    border-radius: 15px;
+    padding: 11px 12px;
+    background: rgba(127, 127, 127, .04);
+    background: color-mix(in srgb, var(--bg) 55%, var(--card));
+  }
+  .bk-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .bk-name {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 12px; font-weight: 500;
+    word-break: break-all; line-height: 1.45;
+    flex: 1; min-width: 0;
+  }
+  .bk-meta { font-size: 12px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .bk-acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+  .empty {
+    text-align: center; color: var(--muted); font-size: 12.5px;
+    padding: 18px 10px 10px; line-height: 1.6;
+  }
+  .divider {
+    display: flex; align-items: center; gap: 10px;
+    margin: 16px 0 2px;
+    color: var(--muted); font-size: 11.5px;
+  }
+  .divider::before, .divider::after {
+    content: ""; flex: 1; height: 1px; background: var(--line);
+  }
+
+  /* ---------- 日志 ---------- */
+  pre.log {
+    margin: 0;
+    max-height: 260px;
+    overflow: auto;
+    background: #100e17;
+    color: #d9d3e6;
+    border-radius: 14px;
+    padding: 12px 13px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-all;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* ---------- 弹窗 ---------- */
+  .modal {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+    background: rgba(12, 9, 20, .55);
+    backdrop-filter: blur(3px);
+    -webkit-backdrop-filter: blur(3px);
+  }
+  .modal-box {
+    width: 100%; max-width: 380px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    padding: 18px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, .3);
+    animation: pop .18s ease;
+  }
+  @keyframes pop {
+    from { transform: scale(.96); opacity: 0; }
+    to { transform: scale(1); opacity: 1; }
+  }
+  .modal-title { margin: 0 0 8px; font-size: 16px; font-weight: 700; }
+  .modal-msg { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; word-break: break-word; }
+  .modal-input { margin-top: 12px; width: 100%; }
+  .modal-acts { display: flex; gap: 9px; margin-top: 16px; }
+  .modal-acts .btn { flex: 1; }
+
+  /* ---------- Toast ---------- */
+  .toast {
+    position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 14px);
+    max-width: 86vw;
+    padding: 10px 16px;
+    border-radius: 13px;
+    background: #262230;
+    color: #fff;
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: center;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .3);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+    z-index: 80;
+    word-break: break-word;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.toast-error { background: var(--danger); color: #fff; }
+
+  .foot {
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.7;
+    margin-top: 6px;
+    padding: 0 8px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div class="hero-left">
+      <div class="logo">M</div>
+      <div style="min-width:0">
+        <h1>Magpie 便捷模块</h1>
+        <p class="sub" id="subTitle">正在读取状态…</p>
+      </div>
+    </div>
+    <span class="pill pill-off" id="statePill"><span class="dot"></span>读取中</span>
+  </header>
+
+  <div class="banner hidden" id="errBox" role="alert">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    <div class="b-text" id="errText"></div>
+    <button type="button" class="b-close" id="errClose">知道了</button>
+  </div>
+
+  <!-- 服务状态 -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="sec-title">服务状态</h2>
+    </div>
+    <div class="st-main" id="stMain">
+      <span class="st-dot"></span>
+      <div style="min-width:0">
+        <div class="st-title" id="stTitle">正在读取…</div>
+        <div class="st-desc" id="stDesc"></div>
+      </div>
+    </div>
+    <div class="rows">
+      <div class="row"><span class="k">内核版本</span><span class="v" id="stVersion">—</span></div>
+      <div class="row"><span class="k">Web 端口</span><span class="v" id="stPort">—</span></div>
+      <div class="row"><span class="k">Web 界面地址</span><span class="v mono" id="stUrl">—</span></div>
+      <div class="row"><span class="k">AI 网关地址</span><span class="v mono" id="stGateway">—</span></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-primary btn-grow" id="btnMain" data-mode="start">启动服务</button>
+      <button type="button" class="btn btn-ghost hidden" id="btnOpen">打开 Web 界面</button>
+      <button type="button" class="btn btn-ghost hidden" id="btnRestart">重启</button>
+    </div>
+  </section>
+
+  <!-- 内核更新 -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="sec-title">内核更新</h2>
+      <span class="chip hidden" id="upBadge"></span>
+    </div>
+    <div class="rows">
+      <div class="row"><span class="k">当前内核</span><span class="v" id="upCur">—</span></div>
+      <div class="row"><span class="k">最新版本</span><span class="v" id="upLatest">—</span></div>
+      <div class="row"><span class="k">发布时间</span><span class="v" id="upPub">—</span></div>
+      <div class="row"><span class="k">安装包大小</span><span class="v" id="upSize">—</span></div>
+      <div class="row"><span class="k">上次检查</span><span class="v" id="upLastCheck">—</span></div>
+      <div class="row"><span class="k">上次更新</span><span class="v" id="upLastUpdate">—</span></div>
+    </div>
+    <div class="prog hidden" id="progBox">
+      <div class="prog-head">
+        <span class="p-left" id="progMsg">正在处理…</span>
+        <span class="p-right" id="progPct"></span>
+      </div>
+      <div class="prog-bar" id="progBar"><div class="prog-fill" id="progFill"></div></div>
+      <div class="prog-bytes" id="progBytes"></div>
+    </div>
+    <div class="msg hidden" id="updateMsg"></div>
+    <div class="actions">
+      <button type="button" class="btn btn-ghost btn-grow" id="btnCheck">检查更新</button>
+      <button type="button" class="btn btn-primary btn-grow" id="btnUpdate">立即更新</button>
+    </div>
+  </section>
+
+  <!-- 配置备份 -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="sec-title">配置备份与恢复</h2>
+    </div>
+    <p class="sec-sub" style="margin:0 0 10px">备份包含 magpie 的全部配置（模型、密钥、提示词等），恢复前会自动停止服务，完成后按需重启。</p>
+    <div class="actions" style="margin-top:0">
+      <button type="button" class="btn btn-primary btn-grow" id="btnQuickBackup">快速备份</button>
+    </div>
+    <div class="field" style="margin-top:12px">
+      <label class="f-label" for="encPass">用自定义口令加密备份（可选）</label>
+      <div class="inline">
+        <input type="password" id="encPass" placeholder="输入加密口令（至少 6 位）" autocomplete="new-password">
+        <button type="button" class="btn btn-soft" id="btnEncBackup">加密备份</button>
+      </div>
+      <div class="hint">快速备份使用本机随机密钥自动加密，恢复时无需输入口令；加密备份需要牢记口令，遗失无法恢复。</div>
+    </div>
+
+    <div class="divider">本机备份列表</div>
+    <div class="bk-list" id="backupList">
+      <div class="empty">正在读取备份列表…</div>
+    </div>
+
+    <div class="divider">导入外部备份</div>
+    <div class="field" style="margin-top:8px">
+      <div class="inline">
+        <input type="text" id="impPath" placeholder="/sdcard/Download/magpie.mpb" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="btnImport">导入</button>
+      </div>
+      <div class="hint">先把 .mpb 备份文件放到手机「下载」目录，再填写它的完整路径（例如 /sdcard/Download/xxx.mpb），点击「导入」后会出现在本机备份列表中，再点「恢复」即可。</div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="sec-title">设置</h2>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="t-label">开机自启动</div>
+        <div class="t-hint">开机完成后自动在后台启动 magpie 服务</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkAutostart"><span class="slider"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="t-label">开机自动检查更新</div>
+        <div class="t-hint">开机时检查 GitHub 是否有新版本，仅在页面提示，不会自动下载；确认后才更新（每天最多检查一次）</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="chkAutoUpdate"><span class="slider"></span></label>
+    </div>
+
+    <div class="field" style="margin-top:14px">
+      <label class="f-label" for="inpPort">Web 端口</label>
+      <div class="inline">
+        <input type="number" id="inpPort" inputmode="numeric" min="1024" max="65535" placeholder="3430">
+        <button type="button" class="btn btn-soft" id="btnSavePort">保存</button>
+      </div>
+      <div class="hint">范围 1024–65535，默认 3430。修改后若服务正在运行会自动重启到新端口。</div>
+    </div>
+
+    <div class="field">
+      <label class="f-label" for="inpMirror">GitHub 加速镜像（可选）</label>
+      <div class="inline">
+        <input type="text" id="inpMirror" placeholder="https://gh-proxy.org/" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="btnSaveMirror">保存</button>
+      </div>
+      <div class="mirror-tips">
+        <span class="tip-label">点一下快速填入：</span>
+        <button type="button" class="chip-btn" data-mirror="https://gh-proxy.org/">gh-proxy.org</button>
+        <button type="button" class="chip-btn" data-mirror="https://gh-proxy.com/">gh-proxy.com</button>
+        <button type="button" class="chip-btn" data-mirror="https://fastgit.cc/">fastgit.cc</button>
+        <button type="button" class="chip-btn" data-mirror="https://xsadwsd.kdns.fr/">xsadwsd.kdns.fr</button>
+      </div>
+      <div class="hint">下载内核、检查更新都会走该镜像（镜像不支持 GitHub API 时会自动改用其他方式获取版本）。可只填域名，保存时会自动补全 https:// 与末尾的 /；留空表示直连 GitHub。镜像失效时换一个即可。</div>
+    </div>
+  </section>
+
+  <!-- 运行日志 -->
+  <section class="card">
+    <div class="card-head">
+      <h2 class="sec-title">运行日志</h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="btnLog">刷新</button>
+    </div>
+    <pre class="log" id="logBox">点击右上角「刷新」查看 magpie 最近运行日志。</pre>
+  </section>
+
+  <div class="foot">
+    数据目录：/data/adb/magpie（配置、备份与日志）<br>
+    内核来源：github.com/yetone/magpie · 适用于 Baka-SU / KernelSU / Magisk
+  </div>
+</div>
+
+<!-- 弹窗 -->
+<div class="modal hidden" id="modal">
+  <div class="modal-box">
+    <h3 class="modal-title" id="modalTitle">确认操作</h3>
+    <p class="modal-msg" id="modalMsg"></p>
+    <input type="text" class="modal-input hidden" id="modalInput" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="modal-acts">
+      <button type="button" class="btn btn-ghost" id="modalCancel">取消</button>
+      <button type="button" class="btn btn-primary" id="modalOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CTL = '/data/adb/modules/magpie_ksu/bin/magpie-ctl';
+  var ACTIVE_STATES = ['STARTING', 'DOWNLOADING', 'VERIFYING', 'INSTALLING', 'RESTARTING'];
+
+  function $(id) { return document.getElementById(id); }
+
+  // 脚本异常时给出可见提示，避免只看到一片空白无从判断
+  window.addEventListener('error', function (ev) {
+    try {
+      var box = $('errBox');
+      if (!box) { return; }
+      $('errText').textContent = '页面脚本出错：' + (ev && ev.message ? ev.message : '未知错误');
+      box.classList.remove('hidden');
+    } catch (e) {}
+  });
+
+  window.addEventListener('unhandledrejection', function (ev) {
+    try {
+      var box = $('errBox');
+      if (!box) { return; }
+      var r = ev && ev.reason;
+      $('errText').textContent = '页面脚本异常：' + (r && r.message ? r.message : String(r));
+      box.classList.remove('hidden');
+    } catch (e) {}
+  });
+
+  function shellQuote(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+  }
+
+  var cbSeq = 0;
+  var spawnOK = false;
+  var spawnProbed = false;
+  var syncExecOK = false;
+
+  function noBridge() {
+    var ksu = window.ksu;
+    return !ksu || typeof ksu.exec !== 'function';
+  }
+
+  // ---------- 命令桥 ----------
+  // Baka-SU / KernelSU 都提供单参同步 exec(cmd): String，直接返回 stdout，
+  // 不经过 loadUrl("javascript: ...") 回调注入（该注入依赖 WebView 把 JS 当 URL 加载，
+  // 在部分管理器/系统 WebView 版本上可能不生效，导致回调永远不送达）。
+  // KernelSU 的单参 exec 只返回 stdout 最后一行、且拿不到退出码与 stderr，
+  // 所以统一调用 `magpie-ctl wui <子命令>`：它把退出码与合并后的输出（base64）压成单独一行
+  //   __MPB1:<退出码>:<base64(UTF-8)>
+  // WebUI 解析这一行即可拿到完整 stdout 与退出码。
+  function b64ToUtf8(b64) {
+    try {
+      var bin = atob(String(b64 || '').replace(/\s+/g, ''));
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+      if (window.TextDecoder) { return new TextDecoder('utf-8').decode(bytes); }
+      var s = '';
+      for (var j = 0; j < bytes.length; j++) { s += String.fromCharCode(bytes[j]); }
+      return s;
+    } catch (e) { return null; }
+  }
+
+  function decodePayload(raw, outerErrno, outerStderr) {
+    var text = String(raw == null ? '' : raw);
+    var lines = text.split(/\r?\n/);
+    for (var i = lines.length - 1; i >= 0; i--) {
+      var line = lines[i].replace(/^\s+|\s+$/g, '');
+      var m = /^__MPB1:(-?\d+):([A-Za-z0-9+/=]*)$/.exec(line);
+      if (m) {
+        var out = b64ToUtf8(m[2]);
+        return { errno: parseInt(m[1], 10) || 0, stdout: out === null ? '' : out, stderr: '' };
+      }
+    }
+    var msg = text.replace(/^\s+|\s+$/g, '');
+    if (outerStderr) { msg = msg ? (msg + '\n' + outerStderr) : String(outerStderr); }
+    if (!msg) { msg = '命令没有返回任何数据，请确认模块已正确安装并已授予 root 权限'; }
+    return { errno: (outerErrno && Number(outerErrno) !== 0) ? Number(outerErrno) : -2, stdout: msg, stderr: '' };
+  }
+
+  // 让出一帧：先把「正在…」等文案绘制出来，再进入会阻塞 JS 的同步调用
+  function nextPaint() {
+    return new Promise(function (resolve) {
+      var done = false;
+      function fin() { if (done) { return; } done = true; resolve(); }
+      if (window.requestAnimationFrame) {
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () { setTimeout(fin, 0); });
+        });
+      }
+      setTimeout(fin, 60);
+    });
+  }
+
+  // 探测单参同步 exec 是否可用（返回字符串即表示可用）
+  function detectSyncExec() {
+    if (noBridge()) { syncExecOK = false; return false; }
+    try {
+      var r = window.ksu.exec('echo __mp_sync_probe_ok');
+      syncExecOK = (typeof r === 'string' && r.indexOf('__mp_sync_probe_ok') >= 0);
+    } catch (e) {
+      syncExecOK = false;
+    }
+    return syncExecOK;
+  }
+
+  // 以下为异步兜底：仅当管理器不支持单参同步 exec 时才使用
+  // 走 ksu.spawn（command 与每个 arg 以空格拼成一条命令行，参数必须自行加引号），
+  // 结果通过 *.stdout.emit('data') 与 emit('exit', code) 回调返回。
+  function spawnRaw(cmd, timeoutMs) {
+    return new Promise(function (resolve) {
+      var ksu = window.ksu;
+      var name = '__mp_proc_' + (++cbSeq) + '_' + Date.now();
+      var out = [];
+      var err = [];
+      var done = false;
+      var timer = null;
+      function finish(code, extra) {
+        if (done) { return; }
+        done = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        if (extra) { err.push(extra); }
+        resolve({
+          errno: Number(code) || 0,
+          stdout: out.join('\n'),
+          stderr: err.join('\n')
+        });
+      }
+      window[name] = {
+        stdout: { emit: function (ev, data) { if (ev === 'data' && data != null) { out.push(String(data)); } } },
+        stderr: { emit: function (ev, data) { if (ev === 'data' && data != null) { err.push(String(data)); } } },
+        emit: function (ev, arg) {
+          if (ev === 'exit') { finish(arg); return; }
+          if (ev === 'error') {
+            var m = (arg && arg.message) ? String(arg.message) : '';
+            var c = (arg && arg.exitCode != null) ? arg.exitCode : 1;
+            finish(c, m);
+          }
+        }
+      };
+      var ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 60000;
+      timer = setTimeout(function () { finish(124, '命令执行超时：' + cmd); }, ms);
+      try {
+        // BakaSU / KernelSU 的 spawn 形参是 args: String，必须传 JSON 数组字符串
+        ksu.spawn('sh', JSON.stringify(['-c', shellQuote(cmd)]), '{}', name);
+      } catch (e) {
+        finish(-1, '执行失败：' + (e && e.message ? e.message : String(e)));
+      }
+    });
+  }
+
+  // 回调式 exec 兜底（最老的管理器）
+  function execCallbackRaw(cmd, timeoutMs) {
+    return new Promise(function (resolve) {
+      var ksu = window.ksu;
+      var name = '__mp_cb_' + (++cbSeq) + '_' + Date.now();
+      var done = false;
+      var timer = null;
+      function finish(res) {
+        if (done) { return; }
+        done = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        resolve(res);
+      }
+      window[name] = function (errno, stdout, stderr) {
+        finish({
+          errno: Number(errno) || 0,
+          stdout: stdout == null ? '' : String(stdout),
+          stderr: stderr == null ? '' : String(stderr)
+        });
+      };
+      var ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 60000;
+      // 回调注入不可靠：超时后主动结束，避免 Promise 永不 settle 导致页面卡在「正在…」
+      timer = setTimeout(function () {
+        finish({ errno: 124, stdout: '', stderr: '命令执行超时：' + cmd });
+      }, ms);
+      try {
+        ksu.exec(cmd, '{}', name);
+      } catch (e) {
+        try {
+          ksu.exec(cmd, name);
+        } catch (e2) {
+          finish({ errno: -1, stdout: '', stderr: '执行失败：' + (e2 && e2.message ? e2.message : String(e2)) });
+        }
+      }
+    });
+  }
+
+  // 探测 ksu.spawn 是否可用（仅在单参同步 exec 不可用时才需要）
+  function probeBridge() {
+    if (spawnProbed) { return Promise.resolve(spawnOK); }
+    spawnProbed = true;
+    if (noBridge() || typeof window.ksu.spawn !== 'function') {
+      spawnOK = false;
+      return Promise.resolve(false);
+    }
+    return new Promise(function (resolve) {
+      var name = '__mp_probe_' + (++cbSeq) + '_' + Date.now();
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) { return; }
+        done = true;
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        spawnOK = false;
+        resolve(false);
+      }, 5000);
+      window[name] = {
+        stdout: { emit: function () {} },
+        stderr: { emit: function () {} },
+        emit: function (ev, arg) {
+          if (ev !== 'exit' && ev !== 'error') { return; }
+          if (done) { return; }
+          done = true;
+          clearTimeout(timer);
+          try { delete window[name]; } catch (e) { window[name] = undefined; }
+          spawnOK = (ev === 'exit' && Number(arg) === 0);
+          resolve(spawnOK);
+        }
+      };
+      try {
+        window.ksu.spawn('sh', JSON.stringify(['-c', "'echo __mp_probe_ok'"]), '{}', name);
+      } catch (e) {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          try { delete window[name]; } catch (e2) { window[name] = undefined; }
+          spawnOK = false;
+          resolve(false);
+        }
+      }
+    });
+  }
+
+  function execAsyncRaw(cmd, timeoutMs) {
+    if (spawnOK && typeof window.ksu.spawn === 'function') {
+      return spawnRaw(cmd, timeoutMs);
+    }
+    return execCallbackRaw(cmd, timeoutMs);
+  }
+
+  function run(args, timeoutMs) {
+    if (noBridge()) {
+      return Promise.resolve({ errno: 127, stdout: '', stderr: '当前页面不在 Baka-SU / KernelSU 的 WebUI 环境中，无法执行命令' });
+    }
+    var cmd = 'sh ' + shellQuote(CTL) + ' wui ' + args;
+    if (syncExecOK) {
+      return nextPaint().then(function () {
+        var raw;
+        try {
+          raw = window.ksu.exec(cmd);
+        } catch (e) {
+          return { errno: -1, stdout: '', stderr: '执行失败：' + (e && e.message ? e.message : String(e)) };
+        }
+        if (typeof raw !== 'string') {
+          return { errno: -1, stdout: '', stderr: '命令桥没有返回结果，请重启管理器后重试' };
+        }
+        return decodePayload(raw, 0, '');
+      });
+    }
+    return execAsyncRaw(cmd, timeoutMs).then(function (res) {
+      return decodePayload(res && res.stdout, res && res.errno, res && res.stderr);
+    });
+  }
+
+  function parseKV(text) {
+    var out = {};
+    String(text || '').split(/\r?\n/).forEach(function (line) {
+      var i = line.indexOf('=');
+      if (i > 0) { out[line.slice(0, i)] = line.slice(i + 1); }
+    });
+    return out;
+  }
+
+  // ---------- 后台服务操作轮询 ----------
+  // 启动 / 停止 / 重启 / 恢复备份在脚本侧都是后台执行（*-bg 立即返回），
+  // 页面轮询 action-status 直到 DONE，避免同步 exec 长时间阻塞页面。
+  function waitAction(action, maxMs) {
+    var t0 = Date.now();
+    var limit = Number(maxMs) > 0 ? Number(maxMs) : 60000;
+    return new Promise(function (resolve) {
+      function tick() {
+        run('action-status').then(function (res) {
+          if (res.errno !== 0) {
+            if (Date.now() - t0 >= limit) {
+              resolve({ errno: 1, stdout: '', stderr: '读取操作状态失败' });
+              return;
+            }
+            setTimeout(tick, 800);
+            return;
+          }
+          var p = parseKV(res.stdout);
+          var st = p.STATE || 'IDLE';
+          var rc = parseInt(p.RC, 10) || 0;
+          if (st === 'DONE' && p.CMD === action) {
+            var out = p.OUT_B64 ? (b64ToUtf8(p.OUT_B64) || '') : '';
+            resolve({ errno: rc, stdout: out, stderr: '' });
+            return;
+          }
+          if (Date.now() - t0 >= limit) {
+            resolve({ errno: 124, stdout: '', stderr: '操作超时，请稍后刷新查看状态' });
+            return;
+          }
+          setTimeout(tick, 800);
+        });
+      }
+      tick();
+    });
+  }
+
+  function runAction(bgArgs, action, maxMs) {
+    return run(bgArgs).then(function (res) {
+      if (res.errno !== 0) { return res; }
+      return waitAction(action, maxMs);
+    });
+  }
+
+  function b64utf8(str) {
+    var bytes = new TextEncoder().encode(String(str));
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) { bin += String.fromCharCode(bytes[i]); }
+    return btoa(bin);
+  }
+
+  function b64decodeUtf8(b64) {
+    try {
+      var bin = atob(String(b64).replace(/\s+/g, ''));
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+      return new TextDecoder('utf-8').decode(bytes);
+    } catch (e) { return ''; }
+  }
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1073741824) { return (n / 1073741824).toFixed(2) + ' GB'; }
+    if (n >= 1048576) { return (n / 1048576).toFixed(1) + ' MB'; }
+    if (n >= 1024) { return (n / 1024).toFixed(1) + ' KB'; }
+    return n + ' B';
+  }
+
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+
+  function fmtTime(sec) {
+    var d = new Date(Number(sec) * 1000);
+    if (isNaN(d.getTime()) || d.getFullYear() < 2000) { return '—'; }
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function firstLine(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (t) { return t; }
+    }
+    return '';
+  }
+
+  function extractError(res) {
+    var txt = ((res && res.stdout) || '') + '\n' + ((res && res.stderr) || '');
+    var lines = txt.split(/\r?\n/);
+    var i;
+    for (i = 0; i < lines.length; i++) {
+      var l = lines[i].trim();
+      if (l.indexOf('错误：') === 0) { return l; }
+    }
+    for (i = lines.length - 1; i >= 0; i--) {
+      var t = lines[i].trim();
+      if (t) { return t.indexOf('错误') === 0 ? t : '错误：' + t; }
+    }
+    return '';
+  }
+
+  // ---------- 状态 ----------
+  var S = {};
+  var backups = [];
+  var actionLock = false;
+  var settingsSaving = false;
+  var dismissedError = '';
+  var pendingStart = false;
+  var statusLoaded = false;
+  var bootDone = false;
+  var backupsLoaded = false;
+  var progTimer = null;
+  var progIdleTicks = 0;
+  var progSawActive = false;
+  var modalResolve = null;
+  var modalHasInput = false;
+  var toastTimer = null;
+
+  function toast(msg, isError) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (isError ? ' toast-error' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      el.className = 'toast' + (isError ? ' toast-error' : '');
+    }, isError ? 4500 : 2400);
+  }
+
+  function syncButtons() {
+    var running = S.STATE === 'running';
+    var busy = actionLock || !!progTimer;
+    $('btnMain').disabled = busy || !bootDone;
+    $('btnRestart').disabled = busy;
+    $('btnOpen').disabled = busy;
+    $('btnCheck').disabled = busy || !bootDone;
+    $('btnUpdate').disabled = busy || !bootDone;
+    $('btnQuickBackup').disabled = busy;
+    $('btnEncBackup').disabled = busy;
+    $('btnImport').disabled = busy;
+    if (!running) {
+      $('btnRestart').classList.add('hidden');
+      $('btnOpen').classList.add('hidden');
+    }
+  }
+
+  function renderStatus() {
+    var running = S.STATE === 'running';
+    var installed = S.KERNEL_INSTALLED === '1';
+
+    var pill = $('statePill');
+    pill.className = 'pill ' + (running ? 'pill-on' : 'pill-off');
+    pill.innerHTML = '<span class="dot"></span>' + (running ? '运行中' : '已停止');
+
+    $('subTitle').textContent = installed
+      ? ('内核 ' + (S.VERSION || '—') + ' · 端口 ' + (S.PORT || '—'))
+      : '未检测到内核，可在下方「内核更新」中手动下载';
+
+    var main = $('stMain');
+    main.classList.toggle('running', running);
+    $('stTitle').textContent = running ? 'Magpie 服务运行中' : 'Magpie 服务已停止';
+    if (running) {
+      $('stDesc').textContent = '进程 PID ' + (S.PID || '—') + '，已就绪。点「打开 Web 界面」进入 magpie 控制台，再点一次主按钮即可停止服务';
+    } else if (installed) {
+      $('stDesc').textContent = '点「启动服务」在后台运行；点「打开 Web 界面」进入 magpie 控制台';
+    } else {
+      $('stDesc').textContent = '内核尚未安装：点击下方按钮，确认后才会下载安装（约 105 MB），不会自动下载';
+    }
+
+    $('stVersion').textContent = installed ? (S.VERSION || '—') : '未安装';
+    $('stPort').textContent = S.PORT || '—';
+    $('stUrl').textContent = S.URL || '—';
+    $('stGateway').textContent = S.GATEWAY || 'http://127.0.0.1:3425';
+
+    // 主按钮在「启动 / 停止」之间循环切换：未运行=启动，运行中=停止
+    var btnMain = $('btnMain');
+    btnMain.className = 'btn btn-grow ' + (running ? 'btn-stop' : 'btn-primary');
+    if (progTimer) {
+      btnMain.textContent = '正在更新内核…';
+    } else if (running) {
+      btnMain.textContent = '停止服务';
+    } else {
+      btnMain.textContent = installed ? '启动服务' : '下载内核并启动';
+    }
+    btnMain.dataset.mode = running ? 'stop' : 'start';
+    btnMain.classList.remove('hidden');
+    $('btnRestart').classList.toggle('hidden', !running);
+    $('btnOpen').classList.toggle('hidden', !running);
+    syncButtons();
+  }
+
+  function renderUpdate() {
+    var installed = S.KERNEL_INSTALLED === '1';
+    var avail = S.UPDATE_AVAILABLE === '1';
+    var latestKnown = S.LATEST && S.LATEST !== '-';
+
+    $('upCur').textContent = installed ? (S.VERSION || '—') : '未安装';
+    $('upLatest').textContent = latestKnown ? S.LATEST : '尚未检查';
+    $('upPub').textContent = S.PUBLISHED ? String(S.PUBLISHED).slice(0, 10) : '—';
+    $('upSize').textContent = (S.ASSET_SIZE && Number(S.ASSET_SIZE) > 0) ? fmtSize(Number(S.ASSET_SIZE)) : '—';
+    $('upLastCheck').textContent = (S.LAST_CHECK && Number(S.LAST_CHECK) > 0) ? fmtTime(Number(S.LAST_CHECK)) : '尚未检查';
+    $('upLastUpdate').textContent = S.LAST_UPDATE || '—';
+
+    var badge = $('upBadge');
+    if (!installed) {
+      badge.textContent = '未安装';
+      badge.className = 'chip warn';
+    } else if (avail) {
+      badge.textContent = '有新版本';
+      badge.className = 'chip';
+    } else if (latestKnown) {
+      badge.textContent = '已是最新';
+      badge.className = 'chip ok';
+    } else {
+      badge.className = 'chip hidden';
+    }
+
+    var b = $('btnUpdate');
+    if (!installed) {
+      b.textContent = '下载内核';
+      b.className = 'btn btn-primary btn-grow';
+    } else if (avail) {
+      b.textContent = '立即更新';
+      b.className = 'btn btn-primary btn-grow';
+    } else {
+      b.textContent = '重装当前版本';
+      b.className = 'btn btn-ghost btn-grow';
+    }
+    syncButtons();
+  }
+
+  function renderError() {
+    var box = $('errBox');
+    var msg = S.ERROR_B64 ? b64decodeUtf8(S.ERROR_B64).trim() : '';
+    if (!msg || msg === dismissedError) {
+      box.classList.add('hidden');
+      return;
+    }
+    $('errText').textContent = msg;
+    box.classList.remove('hidden');
+  }
+
+  function renderSettings() {
+    if (settingsSaving) { return; }
+    $('chkAutostart').checked = S.AUTOSTART === '1';
+    $('chkAutoUpdate').checked = S.AUTO_UPDATE === '1';
+    if (document.activeElement !== $('inpPort')) {
+      $('inpPort').value = S.PORT || '';
+    }
+    if (document.activeElement !== $('inpMirror')) {
+      $('inpMirror').value = S.MIRROR || '';
+    }
+  }
+
+  function setUpdateMsg(text, cls) {
+    var el = $('updateMsg');
+    if (!text) {
+      el.textContent = '';
+      el.className = 'msg hidden';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+
+  function refreshStatus() {
+    return run('status').then(function (res) {
+      bootDone = true;
+      if (res.errno !== 0 || !res.stdout) {
+        var err = extractError(res) || '读取服务状态失败';
+        $('subTitle').textContent = '读取状态失败';
+        var pill = $('statePill');
+        pill.className = 'pill pill-off';
+        pill.innerHTML = '<span class="dot"></span>不可用';
+        var box = $('errBox');
+        $('errText').textContent = err;
+        box.classList.remove('hidden');
+        syncButtons();
+        return false;
+      }
+      S = parseKV(res.stdout);
+      statusLoaded = true;
+      renderStatus();
+      renderUpdate();
+      renderSettings();
+      renderError();
+      if (!backupsLoaded) { refreshBackups(); }
+      return true;
+    }, function () {
+      bootDone = true;
+      syncButtons();
+      return false;
+    });
+  }
+
+  // ---------- 进度 ----------
+  function renderProgress(p) {
+    var state = p.STATE || 'IDLE';
+    var total = parseInt(p.TOTAL, 10) || 0;
+    var got = parseInt(p.GOT, 10) || 0;
+    var bar = $('progBar');
+    var fill = $('progFill');
+
+    var names = {
+      STARTING: '准备更新',
+      DOWNLOADING: '下载内核',
+      VERIFYING: '校验文件',
+      INSTALLING: '安装内核',
+      RESTARTING: '重启服务',
+      ERROR: '更新失败'
+    };
+    $('progMsg').textContent = (names[state] ? names[state] + '：' : '') + (p.MESSAGE || '正在处理…');
+
+    if (state === 'DOWNLOADING' && total > 0) {
+      var pct = Math.max(0, Math.min(100, Math.round(got * 100 / total)));
+      bar.classList.remove('indet');
+      fill.style.width = pct + '%';
+      $('progPct').textContent = pct + '%';
+      $('progBytes').textContent = fmtSize(got) + ' / ' + fmtSize(total);
+    } else if (state === 'DOWNLOADING') {
+      bar.classList.add('indet');
+      $('progPct').textContent = '';
+      $('progBytes').textContent = got > 0 ? ('已下载 ' + fmtSize(got)) : '';
+    } else {
+      bar.classList.add('indet');
+      $('progPct').textContent = '';
+      $('progBytes').textContent = '';
+    }
+  }
+
+  function startProgressPoll() {
+    if (progTimer) { return; }
+    progSawActive = false;
+    progIdleTicks = 0;
+    $('progBox').classList.remove('hidden');
+    $('progMsg').textContent = '正在准备更新…';
+    $('progPct').textContent = '';
+    $('progBytes').textContent = '';
+    $('progBar').classList.add('indet');
+    setUpdateMsg('');
+    progTimer = setInterval(progressTick, 900);
+    syncButtons();
+    progressTick();
+  }
+
+  function progressTick() {
+    run('progress').then(function (res) {
+      if (!progTimer) { return; }
+      if (res.errno !== 0) {
+        clearInterval(progTimer);
+        progTimer = null;
+        $('progBox').classList.add('hidden');
+        var emsg = extractError(res) || '读取更新进度失败';
+        setUpdateMsg(emsg, 'error');
+        toast(emsg, true);
+        pendingStart = false;
+        refreshStatus();
+        return;
+      }
+      var p = parseKV(res.stdout);
+      var state = p.STATE || 'IDLE';
+      var active = ACTIVE_STATES.indexOf(state) >= 0;
+      if (active) {
+        progSawActive = true;
+        renderProgress(p);
+        return;
+      }
+      if (!progSawActive && state !== 'ERROR') {
+        // 还没看到进行中状态：可能是「已是最新版本，无需更新」瞬间结束，多等两拍再收尾
+        progIdleTicks++;
+        if (progIdleTicks < 3) { return; }
+      }
+      clearInterval(progTimer);
+      progTimer = null;
+      $('progBox').classList.add('hidden');
+      if (state === 'ERROR') {
+        var msg = p.MESSAGE || '内核更新失败';
+        setUpdateMsg(msg, 'error');
+        toast(msg, true);
+      } else {
+        toast(progSawActive ? '内核更新完成' : '已是最新版本，无需更新');
+      }
+      var failed = state === 'ERROR';
+      refreshStatus().then(function () {
+        renderStatus();
+        if (!failed && pendingStart) {
+          pendingStart = false;
+          doStart();
+        } else {
+          pendingStart = false;
+        }
+      });
+    });
+  }
+
+  function beginUpdate(force) {
+    if (progTimer) { toast('更新正在进行中'); return Promise.resolve(); }
+    if (actionLock) { return Promise.resolve(); }
+    actionLock = true;
+    syncButtons();
+    setUpdateMsg('');
+    return run('update-bg' + (force ? ' --force' : '')).then(function (res) {
+      actionLock = false;
+      if (res.errno !== 0) {
+        pendingStart = false;
+        var msg = extractError(res) || '无法开始更新';
+        setUpdateMsg(msg, 'error');
+        toast(msg, true);
+        return refreshStatus();
+      }
+      startProgressPoll();
+      renderStatus();
+      renderUpdate();
+    });
+  }
+
+  // ---------- 服务操作 ----------
+  function doStart() {
+    if (actionLock) { return Promise.resolve(); }
+    if (progTimer) { toast('请等待更新完成'); return Promise.resolve(); }
+    if (!statusLoaded) {
+      toast('暂时无法读取模块状态，正在重试…', true);
+      refreshStatus();
+      return Promise.resolve();
+    }
+    if (S.KERNEL_INSTALLED !== '1') {
+      // 绝不自动下载：先提示，用户确认后才开始下载内核
+      return askModal({
+        title: '下载内核',
+        message: '未检测到 magpie 内核（约 105 MB）。是否现在下载并安装？下载完成后会自动启动服务。',
+        confirmText: '确认下载'
+      }).then(function (val) {
+        if (val === null) { return; }
+        pendingStart = true;
+        return beginUpdate(false);
+      });
+    }
+    actionLock = true;
+    syncButtons();
+    $('btnMain').textContent = '正在启动…';
+    // --no-open：在 WebUI 里点启动时不要跳去外部浏览器（人已经在 WebUI 里了），
+    // 需要浏览器时点「打开 Web 界面」。模块卡片的执行按钮仍会自动打开浏览器。
+    return runAction('start-bg', 'start', 60000).then(function (res) {
+      if (!res || res.errno !== 0) {
+        var msg = extractError(res) || '启动失败';
+        toast(msg, true);
+      } else {
+        toast('服务已启动');
+      }
+      return refreshStatus().then(function () {
+        actionLock = false;
+        renderStatus();
+        renderUpdate();
+      });
+    });
+  }
+
+  function tryOpenUrl(url, quiet) {
+    if (!url) { toast('尚未获取到 Web 界面地址', true); return; }
+    return run('open').then(function (res) {
+      var ok = res.errno === 0 && res.stdout.indexOf('无法自动打开') < 0;
+      if (ok) {
+        if (!quiet) { toast('已在浏览器打开'); }
+        return;
+      }
+      var opened = false;
+      try {
+        if (window.ksu_download && typeof window.ksu_download.openExternal === 'function') {
+          window.ksu_download.openExternal(url);
+          opened = true;
+        }
+      } catch (e) { opened = false; }
+      if (opened) {
+        if (!quiet) { toast('已在浏览器打开'); }
+      } else {
+        toast('无法自动打开浏览器，请手动访问：' + url, true);
+      }
+    });
+  }
+
+  function doOpen() {
+    if (!S.URL) { toast('尚未获取到 Web 界面地址', true); return; }
+    if (S.STATE !== 'running') { toast('服务尚未运行，请先启动服务', true); return; }
+    tryOpenUrl(S.URL, false);
+  }
+
+  function doStop() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    actionLock = true;
+    syncButtons();
+    $('btnMain').textContent = '正在停止…';
+    return runAction('stop-bg', 'stop', 30000).then(function (res) {
+      if (!res || res.errno !== 0) {
+        toast(extractError(res) || '停止失败', true);
+      } else {
+        toast('服务已停止');
+      }
+      return refreshStatus().then(function () {
+        actionLock = false;
+        renderStatus();
+        renderUpdate();
+      });
+    });
+  }
+
+  function doRestart() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    actionLock = true;
+    syncButtons();
+    $('btnRestart').textContent = '正在重启…';
+    return runAction('restart-bg', 'restart', 90000).then(function (res) {
+      if (!res || res.errno !== 0) {
+        toast(extractError(res) || '重启失败', true);
+      } else {
+        toast('服务已重启');
+      }
+      return refreshStatus().then(function () {
+        actionLock = false;
+        $('btnRestart').textContent = '重启';
+        renderStatus();
+        renderUpdate();
+      });
+    });
+  }
+
+  // ---------- 更新操作 ----------
+  function delay(ms) {
+    return new Promise(function (r) { setTimeout(r, ms); });
+  }
+
+  function finishCheck(ok) {
+    actionLock = false;
+    var btn = $('btnCheck');
+    btn.textContent = '检查更新';
+    return refreshStatus().then(function () {
+      renderStatus();
+      renderUpdate();
+      syncButtons();
+      return ok;
+    });
+  }
+
+  function pollCheckResult(n) {
+    if (n > 300) {
+      var tmsg = '检查更新超时，请检查网络连接后重试';
+      setUpdateMsg(tmsg, 'error');
+      toast(tmsg, true);
+      return finishCheck(false);
+    }
+    return run('check-result').then(function (res) {
+      if (res.errno !== 0) {
+        var emsg = extractError(res) || '检查更新失败';
+        setUpdateMsg(emsg, 'error');
+        toast(emsg, true);
+        return finishCheck(false);
+      }
+      var p = parseKV(res.stdout);
+      if (p.STATE === 'RUNNING') {
+        return delay(700).then(function () { return pollCheckResult(n + 1); });
+      }
+      var rc = parseInt(p.RC, 10) || 0;
+      var lines = String(res.stdout || '').split(/\r?\n/).filter(function (ln) {
+        var t = ln.trim();
+        return t && t.indexOf('STATE=') !== 0 && t.indexOf('RC=') !== 0;
+      });
+      if (rc !== 0) {
+        var errLine = '';
+        for (var i = 0; i < lines.length; i++) {
+          if (lines[i].trim().indexOf('错误：') === 0) { errLine = lines[i].trim(); break; }
+        }
+        var msg2 = errLine || lines.join(' ') || '检查更新失败';
+        setUpdateMsg(msg2, 'error');
+        toast(msg2, true);
+      } else {
+        var summary = lines.map(function (s) { return s.trim(); }).join(' ｜ ');
+        setUpdateMsg(summary, 'ok');
+        var found = summary.indexOf('发现新版本') >= 0;
+        toast(found ? '发现新版本，可点击「立即更新」' : '已是最新版本');
+      }
+      return finishCheck(rc === 0);
+    });
+  }
+
+  function doCheckUpdate() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    actionLock = true;
+    var btn = $('btnCheck');
+    btn.textContent = '检查中…';
+    syncButtons();
+    setUpdateMsg('');
+    return run('check-update-bg --force').then(function (res) {
+      if (res.errno !== 0) {
+        var msg = extractError(res) || '检查更新失败';
+        setUpdateMsg(msg, 'error');
+        toast(msg, true);
+        return finishCheck(false);
+      }
+      return pollCheckResult(0);
+    });
+  }
+
+  function doUpdateClick() {
+    if (!statusLoaded) {
+      toast('暂时无法读取模块状态，正在重试…', true);
+      refreshStatus();
+      return Promise.resolve();
+    }
+    var installed = S.KERNEL_INSTALLED === '1';
+    var avail = S.UPDATE_AVAILABLE === '1';
+    if (!installed || avail) {
+      // 任何下载/更新都要先让用户确认，绝不自动开始
+      var title = !installed ? '下载内核' : '更新内核';
+      var message = !installed
+        ? '未检测到 magpie 内核（约 105 MB）。是否现在下载并安装？'
+        : ('发现新版本 ' + (S.LATEST || '') + '（当前 ' + (S.VERSION || '—') + '），是否现在下载并更新？安装期间服务会短暂停止，失败会自动回滚。');
+      return askModal({
+        title: title,
+        message: message,
+        confirmText: !installed ? '确认下载' : '确认更新'
+      }).then(function (val) {
+        if (val === null) { return; }
+        beginUpdate(false);
+      });
+    }
+    return askModal({
+      title: '重装当前版本',
+      message: '将重新下载并覆盖安装当前版本的 magpie 内核（约 105 MB），安装期间服务会短暂停止。是否继续？',
+      confirmText: '开始重装'
+    }).then(function (val) {
+      if (val === null) { return; }
+      beginUpdate(true);
+    });
+  }
+
+  // ---------- 备份 ----------
+  function refreshBackups() {
+    return run('backup-list').then(function (res) {
+      if (res.errno !== 0) {
+        if (!backupsLoaded) {
+          var box = $('backupList');
+          box.innerHTML = '';
+          var d = document.createElement('div');
+          d.className = 'empty';
+          d.textContent = '暂时无法读取备份列表，正在自动重试…';
+          box.appendChild(d);
+        }
+        return;
+      }
+      var list = [];
+      if (res.stdout) {
+        String(res.stdout).split(/\r?\n/).forEach(function (line) {
+          if (!line.trim()) { return; }
+          var p = line.split('|');
+          if (p.length >= 4) {
+            list.push({ name: p[0], size: parseInt(p[1], 10) || 0, mtime: parseInt(p[2], 10) || 0, type: p[3] });
+          }
+        });
+      }
+      backups = list;
+      backupsLoaded = true;
+      renderBackups();
+    });
+  }
+
+  function typeLabel(t) {
+    if (t === 'quick') { return '快速备份'; }
+    if (t === 'import') { return '外部导入'; }
+    return '加密备份';
+  }
+
+  function renderBackups() {
+    var box = $('backupList');
+    box.innerHTML = '';
+    if (!backups.length) {
+      var d = document.createElement('div');
+      d.className = 'empty';
+      d.textContent = '还没有备份。点击上方「快速备份」即可保存当前的 magpie 配置。';
+      box.appendChild(d);
+      return;
+    }
+    backups.forEach(function (b) {
+      var item = document.createElement('div');
+      item.className = 'bk-item';
+
+      var top = document.createElement('div');
+      top.className = 'bk-top';
+      var nm = document.createElement('div');
+      nm.className = 'bk-name';
+      nm.textContent = b.name;
+      var tag = document.createElement('span');
+      tag.className = 'chip ' + (b.type === 'quick' ? 'ok' : (b.type === 'import' ? 'warn' : ''));
+      tag.textContent = typeLabel(b.type);
+      top.appendChild(nm);
+      top.appendChild(tag);
+
+      var meta = document.createElement('div');
+      meta.className = 'bk-meta';
+      meta.textContent = fmtSize(b.size) + ' · ' + (b.mtime > 0 ? fmtTime(b.mtime) : '时间未知');
+
+      var acts = document.createElement('div');
+      acts.className = 'bk-acts';
+      var mkBtn = function (label, cls, fn) {
+        var x = document.createElement('button');
+        x.type = 'button';
+        x.className = 'btn btn-sm ' + cls;
+        x.textContent = label;
+        x.addEventListener('click', fn);
+        return x;
+      };
+      acts.appendChild(mkBtn('恢复', 'btn-primary', function () { doRestore(b); }));
+      acts.appendChild(mkBtn('导出', 'btn-ghost', function () { doExport(b); }));
+      acts.appendChild(mkBtn('删除', 'btn-danger-ghost', function () { doRemove(b); }));
+
+      item.appendChild(top);
+      item.appendChild(meta);
+      item.appendChild(acts);
+      box.appendChild(item);
+    });
+  }
+
+  function doQuickBackup() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    actionLock = true;
+    var btn = $('btnQuickBackup');
+    btn.textContent = '备份中…';
+    syncButtons();
+    return run('backup').then(function (res) {
+      if (res.errno !== 0) {
+        toast(extractError(res) || '备份失败', true);
+      } else {
+        toast(firstLine(res.stdout) || '备份完成');
+      }
+      return refreshBackups().then(function () {
+        actionLock = false;
+        btn.textContent = '快速备份';
+        syncButtons();
+      });
+    });
+  }
+
+  function doEncBackup() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    var inp = $('encPass');
+    var pw = inp.value;
+    if (!pw) { toast('请先输入加密口令', true); inp.focus(); return Promise.resolve(); }
+    if (pw.length < 6) { toast('口令至少 6 位，建议使用更长口令', true); inp.focus(); return Promise.resolve(); }
+    actionLock = true;
+    var btn = $('btnEncBackup');
+    btn.textContent = '备份中…';
+    syncButtons();
+    return run('backup ' + shellQuote(b64utf8(pw))).then(function (res) {
+      if (res.errno !== 0) {
+        toast(extractError(res) || '备份失败', true);
+      } else {
+        inp.value = '';
+        toast('加密备份完成，请妥善保管口令');
+      }
+      return refreshBackups().then(function () {
+        actionLock = false;
+        btn.textContent = '加密备份';
+        syncButtons();
+      });
+    });
+  }
+
+  function doRestore(b) {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    var ask;
+    if (b.type === 'quick') {
+      ask = askModal({
+        title: '恢复快速备份',
+        message: '将用「' + b.name + '」覆盖当前 magpie 配置，恢复期间服务会短暂停止。是否继续？',
+        confirmText: '立即恢复'
+      });
+    } else {
+      ask = askModal({
+        title: '恢复' + typeLabel(b.type),
+        message: '请输入创建该备份时设置的加密口令。口令错误将无法恢复。',
+        input: true,
+        password: true,
+        placeholder: '备份口令',
+        confirmText: '恢复'
+      });
+    }
+    return ask.then(function (val) {
+      if (val === null) { return; }
+      var pass = '';
+      if (b.type !== 'quick') {
+        pass = val;
+        if (!pass) { toast('口令不能为空', true); return; }
+      }
+      actionLock = true;
+      syncButtons();
+      var args = 'restore-bg ' + shellQuote(b.name) + (pass ? ' ' + shellQuote(b64utf8(pass)) : '');
+      return runAction(args, 'restore', 90000).then(function (res) {
+        if (!res || res.errno !== 0) {
+          toast(extractError(res) || '恢复失败', true);
+        } else {
+          toast(firstLine(res.stdout) || '恢复成功');
+        }
+        return refreshStatus().then(function () {
+          actionLock = false;
+          renderStatus();
+          renderUpdate();
+        });
+      });
+    });
+  }
+
+  function doExport(b) {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    actionLock = true;
+    syncButtons();
+    return run('export ' + shellQuote(b.name)).then(function (res) {
+      actionLock = false;
+      syncButtons();
+      if (res.errno !== 0) {
+        toast(extractError(res) || '导出失败', true);
+      } else {
+        toast(firstLine(res.stdout) || '已导出到手机下载目录');
+      }
+    });
+  }
+
+  function doRemove(b) {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    return askModal({
+      title: '删除备份',
+      message: '确定删除备份「' + b.name + '」吗？删除后无法找回。',
+      confirmText: '删除',
+      danger: true
+    }).then(function (val) {
+      if (val === null) { return; }
+      actionLock = true;
+      syncButtons();
+      return run('remove-backup ' + shellQuote(b.name)).then(function (res) {
+        if (res.errno !== 0) {
+          toast(extractError(res) || '删除失败', true);
+        } else {
+          toast('已删除备份');
+        }
+        return refreshBackups().then(function () {
+          actionLock = false;
+          syncButtons();
+        });
+      });
+    });
+  }
+
+  function doImport() {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    var inp = $('impPath');
+    var path = inp.value.trim();
+    if (!path) { toast('请填写备份文件的完整路径', true); inp.focus(); return Promise.resolve(); }
+    if (path.charAt(0) !== '/') { toast('请填写以 / 开头的完整路径，例如 /sdcard/Download/xxx.mpb', true); inp.focus(); return Promise.resolve(); }
+    actionLock = true;
+    var btn = $('btnImport');
+    btn.textContent = '导入中…';
+    syncButtons();
+    return run('import ' + shellQuote(path)).then(function (res) {
+      if (res.errno !== 0) {
+        toast(extractError(res) || '导入失败', true);
+      } else {
+        inp.value = '';
+        toast(firstLine(res.stdout) || '导入完成');
+      }
+      return refreshBackups().then(function () {
+        actionLock = false;
+        btn.textContent = '导入';
+        syncButtons();
+      });
+    });
+  }
+
+  // ---------- 设置 ----------
+  function saveToggle(el, key, label) {
+    var val = el.checked ? '1' : '0';
+    settingsSaving = true;
+    el.disabled = true;
+    return run('set ' + key + ' ' + val).then(function (res) {
+      if (res.errno !== 0) {
+        el.checked = !el.checked;
+        toast(extractError(res) || '保存失败', true);
+      } else {
+        toast(val === '1' ? ('已开启' + label) : ('已关闭' + label));
+      }
+      return refreshStatus().then(function () {
+        settingsSaving = false;
+        el.disabled = false;
+        renderSettings();
+        renderStatus();
+      });
+    });
+  }
+
+  function savePort() {
+    var inp = $('inpPort');
+    var v = String(inp.value).trim();
+    if (!/^\d+$/.test(v)) { toast('端口必须是数字', true); inp.focus(); return Promise.resolve(); }
+    var n = parseInt(v, 10);
+    if (n < 1024 || n > 65535) { toast('端口范围应为 1024–65535', true); inp.focus(); return Promise.resolve(); }
+    if (String(S.PORT) === String(n)) { toast('端口未变化'); return Promise.resolve(); }
+    var btn = $('btnSavePort');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    return run('set PAGE_PORT ' + n).then(function (res) {
+      btn.disabled = false;
+      btn.textContent = '保存';
+      if (res.errno !== 0) {
+        toast(extractError(res) || '保存失败', true);
+        return refreshStatus().then(function () {
+          renderStatus();
+          renderUpdate();
+        });
+      }
+      toast(firstLine(res.stdout) || '端口已保存');
+      // 服务在运行时，脚本会在后台重启到新端口：等它完成再刷新状态
+      var waitP;
+      if ((res.stdout || '').indexOf('正在新端口重启') >= 0) {
+        actionLock = true;
+        syncButtons();
+        waitP = waitAction('restart', 90000);
+      } else {
+        waitP = Promise.resolve(null);
+      }
+      return waitP.then(function () {
+        return refreshStatus();
+      }).then(function () {
+        actionLock = false;
+        syncButtons();
+        renderStatus();
+        renderUpdate();
+      });
+    });
+  }
+
+  function saveMirror() {
+    var inp = $('inpMirror');
+    var v = String(inp.value).trim();
+    var btn = $('btnSaveMirror');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    return run('set GH_MIRROR ' + shellQuote(v)).then(function (res) {
+      btn.disabled = false;
+      btn.textContent = '保存';
+      if (res.errno !== 0) {
+        toast(extractError(res) || '保存失败', true);
+      } else {
+        toast(v ? '已保存加速镜像' : '已清空加速镜像，将直连 GitHub');
+      }
+      return refreshStatus();
+    });
+  }
+
+  // ---------- 日志 ----------
+  function refreshLog() {
+    var box = $('logBox');
+    box.textContent = '正在读取日志…';
+    return run('log 150').then(function (res) {
+      var text = (res.stdout || '').trim();
+      if (!text && res.stderr) { text = res.stderr.trim(); }
+      box.textContent = text || '暂无日志';
+      box.scrollTop = box.scrollHeight;
+    });
+  }
+
+  // ---------- 弹窗 ----------
+  function askModal(opts) {
+    return new Promise(function (resolve) {
+      modalResolve = resolve;
+      $('modalTitle').textContent = opts.title || '确认操作';
+      $('modalMsg').textContent = opts.message || '';
+      $('modalMsg').classList.toggle('hidden', !opts.message);
+      var inp = $('modalInput');
+      modalHasInput = !!opts.input;
+      if (modalHasInput) {
+        inp.classList.remove('hidden');
+        inp.type = opts.password ? 'password' : 'text';
+        inp.value = '';
+        inp.placeholder = opts.placeholder || '';
+      } else {
+        inp.classList.add('hidden');
+      }
+      var ok = $('modalOk');
+      ok.textContent = opts.confirmText || '确定';
+      ok.className = 'btn ' + (opts.danger ? 'btn-danger' : 'btn-primary');
+      $('modal').classList.remove('hidden');
+      if (modalHasInput) {
+        setTimeout(function () { try { inp.focus(); } catch (e) {} }, 60);
+      }
+    });
+  }
+
+  function closeModal(val) {
+    $('modal').classList.add('hidden');
+    var r = modalResolve;
+    modalResolve = null;
+    if (r) { r(val); }
+  }
+
+  // ---------- 事件绑定 ----------
+  function bind() {
+    $('btnMain').addEventListener('click', function () {
+      if (this.dataset.mode === 'stop') { doStop(); }
+      else { doStart(); }
+    });
+    $('btnOpen').addEventListener('click', doOpen);
+    $('btnRestart').addEventListener('click', doRestart);
+
+    $('btnCheck').addEventListener('click', doCheckUpdate);
+    $('btnUpdate').addEventListener('click', doUpdateClick);
+
+    $('btnQuickBackup').addEventListener('click', doQuickBackup);
+    $('btnEncBackup').addEventListener('click', doEncBackup);
+    $('btnImport').addEventListener('click', doImport);
+    $('encPass').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { doEncBackup(); }
+    });
+    $('impPath').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { doImport(); }
+    });
+
+    $('chkAutostart').addEventListener('change', function () {
+      saveToggle(this, 'AUTOSTART', '开机自启动');
+    });
+    $('chkAutoUpdate').addEventListener('change', function () {
+      saveToggle(this, 'AUTO_UPDATE', '开机自动检查更新');
+    });
+    $('btnSavePort').addEventListener('click', savePort);
+    $('btnSaveMirror').addEventListener('click', saveMirror);
+    var mirrorChips = document.querySelectorAll('.chip-btn[data-mirror]');
+    for (var mi = 0; mi < mirrorChips.length; mi++) {
+      mirrorChips[mi].addEventListener('click', function () {
+        $('inpMirror').value = this.getAttribute('data-mirror') || '';
+        saveMirror();
+      });
+    }
+    $('inpPort').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { savePort(); }
+    });
+    $('inpMirror').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { saveMirror(); }
+    });
+
+    $('btnLog').addEventListener('click', refreshLog);
+    $('errClose').addEventListener('click', function () {
+      dismissedError = S.ERROR_B64 ? b64decodeUtf8(S.ERROR_B64).trim() : '';
+      $('errBox').classList.add('hidden');
+    });
+
+    $('modalCancel').addEventListener('click', function () { closeModal(null); });
+    $('modalOk').addEventListener('click', function () {
+      if (modalHasInput) { closeModal($('modalInput').value); }
+      else { closeModal(''); }
+    });
+    $('modalInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (modalHasInput) { closeModal($('modalInput').value); }
+        else { closeModal(''); }
+      }
+    });
+    $('modal').addEventListener('click', function (e) {
+      if (e.target === $('modal')) { closeModal(null); }
+    });
+  }
+
+  var booted = false;
+
+  function boot() {
+    if (booted) { return; }
+    booted = true;
+    bind();
+    syncButtons();
+    var ready;
+    if (detectSyncExec()) {
+      ready = Promise.resolve(true);
+    } else {
+      ready = probeBridge();
+    }
+    ready.then(function () {
+      return refreshStatus();
+    }).then(function (ok) {
+      if (!ok) {
+        $('backupList').innerHTML = '';
+        var d = document.createElement('div');
+        d.className = 'empty';
+        d.textContent = '暂时无法读取模块数据，正在自动重试…';
+        $('backupList').appendChild(d);
+      }
+      if (statusLoaded) {
+        if (ACTIVE_STATES.indexOf(S.PROGRESS_STATE) >= 0 || S.PROGRESS_STATE === 'ERROR') {
+          startProgressPoll();
+        }
+        if (S.ERROR_B64) { renderError(); }
+      }
+    });
+    setInterval(function () {
+      if (document.hidden || actionLock || progTimer) { return; }
+      // 正在输入设置项时不要轮询：同步 exec 会阻塞渲染线程，打断输入体验
+      var ae = document.activeElement;
+      if (ae && ae.tagName && /^(INPUT|TEXTAREA)$/.test(ae.tagName)) { return; }
+      refreshStatus();
+    }, 8000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !actionLock && !progTimer) { refreshStatus(); }
+    });
+  }
+
+  // 关键：等首帧绘制完成后再调用 ksu。
+  // 管理器的 exec 是同步阻塞的（每次都要新建 root shell），若在首帧前调用，
+  // WebView 渲染线程会被卡住，表现就是点开 WebUI 长时间白屏。
+  function scheduleBoot() {
+    var fired = false;
+    var go = function () {
+      if (fired) { return; }
+      fired = true;
+      setTimeout(boot, 30);
+    };
+    if (window.requestAnimationFrame) {
+      // 双 rAF：确保浏览器已经完成首帧提交
+      requestAnimationFrame(function () { requestAnimationFrame(go); });
+    }
+    // rAF 在不可见/后台 WebView 里会被节流甚至不触发，用定时器兜底
+    setTimeout(go, 250);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scheduleBoot);
+  } else {
+    scheduleBoot();
+  }
+})();
+</script>
+</body>
+</html>
