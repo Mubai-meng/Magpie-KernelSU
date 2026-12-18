@@ -25,6 +25,7 @@ LAST_CHECK="$RUN_DIR/last_check"
 LOCK_DIR="$RUN_DIR/update.lock"
 UPD_PID="$RUN_DIR/update.pid"
 ACTION_FILE="$RUN_DIR/action"
+ACTION_MSG="$RUN_DIR/action.msg"
 CHECK_OUT="$RUN_DIR/check.out"
 CHECK_DONE="$RUN_DIR/check.done"
 CHECK_PID="$RUN_DIR/check.pid"
@@ -63,6 +64,23 @@ file_size() {
   s=$(stat -c %s "$1" 2>/dev/null)
   case "$s" in ''|*[!0-9]*) s=0 ;; esac
   printf '%s\n' "$s"
+}
+
+# 判断给定字节数是否超过 2GB（2147483648 字节）。
+# 注意：Android 自带的 mksh 算术是 32 位有符号，直接写 `[ "$n" -gt 2147483648 ]`
+# 会把常量溢出成 -2147483648，导致几百 KB 的文件也被误判成“超过 2GB”。
+# 这里先按位数判断，10 位数再拆成高 5 位 / 低 5 位（均小于 2^31）比较，彻底避开溢出。
+size_gt_2g() {
+  sg_s="$1"
+  case "$sg_s" in ''|*[!0-9]*) return 1 ;; esac
+  while [ "${sg_s#0}" != "$sg_s" ] && [ "$sg_s" != "0" ]; do sg_s="${sg_s#0}"; done
+  [ "${#sg_s}" -gt 10 ] && return 0
+  [ "${#sg_s}" -lt 10 ] && return 1
+  sg_hi=${sg_s%?????}
+  sg_lo=${sg_s#?????}
+  [ "$sg_hi" -gt 21474 ] && return 0
+  [ "$sg_hi" -lt 21474 ] && return 1
+  [ "$sg_lo" -gt 83648 ]
 }
 
 strip_ansi() {
@@ -219,6 +237,13 @@ magpie_env() {
   TERM=dumb
   export HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME TMPDIR
   export MAGPIE_WEB_KEY MAGPIE_NO_KEYCHAIN NO_COLOR TERM
+  # 模块里配置了 GH_MIRROR 时，同时把它作为 magpie 内核的 GitHub 下载回退镜像
+  # （官方 source.go：MAGPIE_MIRRORS=1 开启回退，MAGPIE_GITHUB_MIRROR 指定地址）
+  if [ -n "$GH_MIRROR" ]; then
+    MAGPIE_MIRRORS=1
+    MAGPIE_GITHUB_MIRROR="$GH_MIRROR"
+    export MAGPIE_MIRRORS MAGPIE_GITHUB_MIRROR
+  fi
 }
 
 save_error() {
@@ -756,12 +781,27 @@ action_write() {
   chmod 600 "$ACTION_FILE" 2>/dev/null
 }
 
+action_msg_set() {
+  # 记录后台操作的当前阶段（action-status 以 MSG_B64 返回给 WebUI 展示）
+  am_tmp="$ACTION_MSG.tmp.$$"
+  printf '%s\n' "$1" > "$am_tmp" 2>/dev/null
+  mv -f "$am_tmp" "$ACTION_MSG" 2>/dev/null
+  chmod 600 "$ACTION_MSG" 2>/dev/null
+  return 0
+}
+
+action_msg_clear() {
+  rm -f "$ACTION_MSG" "$ACTION_MSG.tmp.$$" 2>/dev/null
+  return 0
+}
+
 action_launch() {
   # 参数：$1=start|stop|restart|restore，其余参数透传给对应命令；立即返回
   al_cmd="$1"
   [ $# -gt 0 ] && shift
   ensure_dirs
   action_write RUNNING "$al_cmd" 0 0 ""
+  action_msg_clear
   al_out="$TMP_DIR/action.$al_cmd.$$.out"
   : > "$al_out" 2>/dev/null
   chmod 600 "$al_out" 2>/dev/null
@@ -795,6 +835,7 @@ cmd_action_run() {
   ar_cur=$(grep '^PID=' "$ACTION_FILE" 2>/dev/null | head -n 1 | cut -d= -f2)
   if [ "$ar_cur" = "$$" ]; then
     action_write DONE "$ar_cmd" "$$" "$ar_rc" "$ar_out"
+    action_msg_clear
   fi
   rm -f "$ar_out" 2>/dev/null
   return "$ar_rc"
@@ -825,7 +866,12 @@ cmd_action_status() {
       as_b64=$(printf '错误：操作进程意外退出，请重试' | base64 2>/dev/null | tr -d '\r\n')
     fi
   fi
+  as_msg_b64=""
+  if [ "$as_state" = "RUNNING" ] && [ -s "$ACTION_MSG" ]; then
+    as_msg_b64=$(base64 "$ACTION_MSG" 2>/dev/null | tr -d '\r\n')
+  fi
   printf 'STATE=%s\nCMD=%s\nPID=%s\nRC=%s\n' "$as_state" "$as_cmd" "$as_pid" "$as_rc"
+  [ -n "$as_msg_b64" ] && printf 'MSG_B64=%s\n' "$as_msg_b64"
   [ -n "$as_b64" ] && printf 'OUT_B64=%s\n' "$as_b64"
   return 0
 }
@@ -1260,6 +1306,57 @@ prune_backups() {
   done
 }
 
+# 校验文件是否为官方 magpie 备份信封（官方 `magpie backup` 与本模块备份生成的同一格式）：
+# 官方格式为 JSON 信封 {"format":"magpie-backup","version":1..3,"kdf":"pbkdf2-sha256",
+# "iterations":600000,"salt":...,"nonce":...,"data":...}，载荷用口令经 PBKDF2-SHA256
+# 派生密钥后以 AES-256-GCM 加密。这里只做不依赖口令的格式头/完整性校验，口令与密文
+# 校验仍交给官方 `magpie restore`。校验失败时设置 bv_err 为中文原因并返回 1。
+backup_validate() {
+  bv_file="$1"
+  bv_err=""
+  bv_head=$(head -c 8192 "$bv_file" 2>/dev/null | tr -d ' \t\r\n')
+  case "$bv_head" in
+    *'"format":"magpie-backup"'*) ;;
+    *) bv_err="不是有效的 magpie 备份文件（应为官方 .magpie-backup 或本模块 .mpb 备份）"; return 1 ;;
+  esac
+  case "$bv_head" in
+    *'"kdf":"pbkdf2-sha256"'*) ;;
+    *) bv_err="不支持的 magpie 备份格式（需要 pbkdf2-sha256 加密）"; return 1 ;;
+  esac
+  for bv_key in version iterations salt nonce data; do
+    case "$bv_head" in
+      *"\"$bv_key\":"*) ;;
+      *) bv_err="不是有效的 magpie 备份文件（缺少 $bv_key 字段）"; return 1 ;;
+    esac
+  done
+  bv_rest="${bv_head#*'"version":'}"
+  bv_ver="${bv_rest%%[!0-9]*}"
+  case "$bv_ver" in
+    ''|*[!0-9]*) bv_err="不是有效的 magpie 备份文件（version 字段无效）"; return 1 ;;
+  esac
+  if [ "$bv_ver" -lt 1 ]; then
+    bv_err="不是有效的 magpie 备份文件（version 字段无效）"; return 1
+  fi
+  if [ "$bv_ver" -gt 3 ]; then
+    bv_err="该备份由更新版本的 magpie 创建，请先更新内核"
+    return 1
+  fi
+  bv_rest="${bv_head#*'"iterations":'}"
+  bv_iter="${bv_rest%%[!0-9]*}"
+  case "$bv_iter" in
+    ''|*[!0-9]*) bv_err="不是有效的 magpie 备份文件（加密参数无效）"; return 1 ;;
+  esac
+  if [ "$bv_iter" -lt 100000 ] || [ "$bv_iter" -gt 10000000 ]; then
+    bv_err="不是有效的 magpie 备份文件（加密参数无效）"; return 1
+  fi
+  bv_tail=$(tail -c 128 "$bv_file" 2>/dev/null | tr -d ' \t\r\n')
+  case "$bv_tail" in
+    *'}') ;;
+    *) bv_err="备份文件不完整（可能复制中断或已损坏）"; return 1 ;;
+  esac
+  return 0
+}
+
 cmd_backup() {
   ensure_conf
   [ -x "$BIN" ] || { err "尚未安装 magpie 内核，无法备份"; return 1; }
@@ -1295,17 +1392,81 @@ cmd_backup() {
 
 cmd_backup_list() {
   ensure_conf
-  for f in $(ls -1t "$BACKUP_DIR"/*.mpb 2>/dev/null); do
-    [ -f "$f" ] || continue
-    bl_bn=$(basename "$f")
+  for bl_bn in $(ls -1t "$BACKUP_DIR" 2>/dev/null); do
     case "$bl_bn" in
-      quick-*) bl_ty=quick ;;
-      upload-*) bl_ty=import ;;
+      *.mpb|*.magpie-backup) ;;
+      *) continue ;;
+    esac
+    bl_f="$BACKUP_DIR/$bl_bn"
+    [ -f "$bl_f" ] || continue
+    case "$bl_bn" in
+      quick-*.mpb) bl_ty=quick ;;
+      upload-*.magpie-backup) bl_ty=official ;;
+      upload-*.mpb) bl_ty=import ;;
+      *.magpie-backup) bl_ty=official ;;
       *) bl_ty=enc ;;
     esac
-    printf '%s|%s|%s|%s\n' "$bl_bn" "$(file_size "$f")" "$(stat -c %Y "$f" 2>/dev/null || echo 0)" "$bl_ty"
+    printf '%s|%s|%s|%s\n' "$bl_bn" "$(file_size "$bl_f")" "$(stat -c %Y "$bl_f" 2>/dev/null || echo 0)" "$bl_ty"
   done
   return 0
+}
+
+# 带超时执行命令：$1=秒数，其余为命令；超时返回 124。
+# 优先用系统 timeout（toybox/coreutils），没有时用后台进程 + 轮询兜底。
+run_with_timeout() {
+  rwt_to="$1"
+  shift
+  case "$rwt_to" in ''|*[!0-9]*) rwt_to=180 ;; esac
+  if have timeout; then
+    timeout "$rwt_to" "$@"
+    return $?
+  fi
+  "$@" &
+  rwt_pid=$!
+  rwt_i=0
+  while [ "$rwt_i" -lt "$rwt_to" ]; do
+    if ! kill -0 "$rwt_pid" 2>/dev/null; then
+      wait "$rwt_pid"
+      return $?
+    fi
+    sleep 1
+    rwt_i=$((rwt_i + 1))
+  done
+  kill -TERM "$rwt_pid" 2>/dev/null
+  sleep 1
+  kill -KILL "$rwt_pid" 2>/dev/null
+  wait "$rwt_pid" 2>/dev/null
+  return 124
+}
+
+# 判断某个 bun 可执行文件能否正常启动（避免把损坏/半截文件当成可用运行时）
+bun_usable() {
+  bu_f="$1"
+  [ -f "$bu_f" ] && [ -x "$bu_f" ] || return 1
+  if have timeout; then
+    timeout 5 "$bu_f" --version >/dev/null 2>&1 || return 1
+  else
+    "$bu_f" --version >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+# 查找本机已有的 Bun 运行时（官方缓存 / HOME 下的 bun / PATH 上的 bun）
+find_bun() {
+  for fb in "$PORTABLE_DATA"/cache/bun/*/magpie-bun "$PORTABLE_DATA"/cache/bun/*/bun "$HOME_DIR"/.bun/bin/bun; do
+    if bun_usable "$fb"; then
+      printf '%s\n' "$fb"
+      return 0
+    fi
+  done
+  if have bun; then
+    fb=$(command -v bun 2>/dev/null | head -n 1)
+    if [ -n "$fb" ] && bun_usable "$fb"; then
+      printf '%s\n' "$fb"
+      return 0
+    fi
+  fi
+  return 1
 }
 
 cmd_restore() {
@@ -1316,46 +1477,112 @@ cmd_restore() {
     ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
   esac
   case "$cr_name" in
-    *.mpb) ;;
+    *.mpb|*.magpie-backup) ;;
     *) err "备份文件名无效"; return 1 ;;
   esac
   cr_file="$BACKUP_DIR/$cr_name"
   [ -f "$cr_file" ] || { err "备份文件不存在：$cr_name"; return 1; }
   [ -x "$BIN" ] || { err "尚未安装 magpie 内核，无法恢复"; return 1; }
+  # 先做无口令格式校验：文件不是官方 magpie 备份信封时直接报错，不打断正在运行的服务
+  if ! backup_validate "$cr_file"; then
+    err "恢复失败：$bv_err"
+    return 1
+  fi
 
   cr_pass=""
   case "$cr_name" in
-    quick-*)
+    quick-*.mpb)
+      # 本模块快速备份：口令是本机随机 BACKUP_KEY（与旧版一致，无需用户输入）
       cr_pass="$BACKUP_KEY"
       [ -n "$cr_pass" ] || cr_pass=$(grep '^BACKUP_KEY=' "$CONF" 2>/dev/null | cut -d= -f2-)
+      [ -n "$cr_pass" ] || { err "本机备份密钥缺失，无法恢复快速备份"; return 1; }
       ;;
     *)
-      [ -n "$cr_b64" ] && cr_pass=$(printf '%s' "$cr_b64" | base64 -d 2>/dev/null)
+      # 官方恢复流程（internal/cli/backup_cmd.go restoreCmd）：非终端时从 stdin 第一行读取口令。
+      # 口令经 base64 从 WebUI 传入，避免命令行明文与特殊字符问题。
+      if [ -n "$cr_b64" ]; then
+        cr_pass=$(printf '%s' "$cr_b64" | base64 -d 2>/dev/null) || cr_pass=""
+        [ -n "$cr_pass" ] || { err "加密口令格式无效"; return 1; }
+      fi
       [ -n "$cr_pass" ] || { err "请输入该备份的加密口令"; return 1; }
       ;;
   esac
-  [ -n "$cr_pass" ] || { err "本机备份密钥缺失，无法恢复快速备份"; return 1; }
+
+  # 官方 restore 遇到备份里的插件时会同步调用 plugin.Bun(ctx)：本机没有 Bun 就当场从
+  # GitHub 下载（10 分钟上下文、无进度输出），网络慢时恢复会一直卡在插件阶段，settings/
+  # profiles/library 等后续数据都不会写入；被后台清理杀掉后只剩半完成状态。
+  # 这里通过官方支持的 MAGPIE_BUN 环境变量控制插件阶段：
+  #   - 本机已有可用 Bun：直接指向它，插件照常安装；
+  #   - 没有 Bun：指向一个不存在的路径，让插件安装立刻失败并记入 PluginErrors，
+  #     官方 restore 会继续恢复其余全部数据并正常返回 0，再由下面解析输出给出提示。
+  cr_bun=$(find_bun 2>/dev/null)
+  if [ -n "$cr_bun" ]; then
+    cr_bun_mode="found"
+  else
+    cr_bun_mode="missing"
+    cr_bun="$TMP_DIR/.magpie-no-bun"
+    rm -f "$cr_bun" 2>/dev/null
+  fi
+  cr_to="${MAGPIE_RESTORE_TIMEOUT:-180}"
+  case "$cr_to" in ''|*[!0-9]*) cr_to=180 ;; esac
+  [ "$cr_to" -lt 1 ] && cr_to=180
 
   cr_was=0
   if get_pid >/dev/null 2>&1; then
     cr_was=1
+    action_msg_set "正在停止 Magpie 服务…"
     cmd_stop --quiet
   fi
   cr_log="$TMP_DIR/restore.out"
-  printf '%s\n' "$cr_pass" | ( magpie_env; exec "$BIN" restore "$cr_file" ) > "$cr_log" 2>&1
+  : > "$cr_log" 2>/dev/null
+  action_msg_set "正在恢复备份数据…"
+  # 与官方 CLI 兼容：magpie restore <file> 从 stdin 第一行读取 passphrase
+  printf '%s\n' "$cr_pass" | ( magpie_env; MAGPIE_BUN="$cr_bun"; export MAGPIE_BUN; run_with_timeout "$cr_to" "$BIN" restore "$cr_file" ) > "$cr_log" 2>&1
   cr_rc=$?
   cr_msg=$(strip_ansi < "$cr_log" 2>/dev/null)
+  cr_pfail_lines=$(printf '%s\n' "$cr_msg" | grep "^Couldn't add the plugin " 2>/dev/null | sed "s/^Couldn't add the plugin //; s/: .*//" | sed '/^[[:space:]]*$/d')
+  cr_pfail_list=""
+  cr_pfail_n=0
+  if [ -n "$cr_pfail_lines" ]; then
+    cr_pfail_list=$(printf '%s\n' "$cr_pfail_lines" | tr '\n' ',' | sed 's/,$//; s/,/, /g')
+    cr_pfail_n=$(printf '%s\n' "$cr_pfail_lines" | grep -c . 2>/dev/null)
+  fi
+
   if [ "$cr_rc" != "0" ]; then
     case "$cr_msg" in
-      *"wrong passphrase"*|*"file was changed"*|*"passphrase"*)
+      *"wrong passphrase"*|*"file was changed"*|*"decryption failed"*)
         cr_err="恢复失败：口令错误或备份文件已损坏" ;;
-      *"newer magpie"*)
+      *"newer magpie"*|*"update magpie"*)
         cr_err="恢复失败：该备份由更新版本的 magpie 创建，请先更新内核" ;;
+      *"not a magpie backup"*)
+        cr_err="恢复失败：不是有效的 magpie 备份文件" ;;
+      *"passphrase is empty"*|*"no passphrase on stdin"*|*"needs a passphrase"*)
+        cr_err="恢复失败：未提供备份口令" ;;
       *)
-        cr_last=$(printf '%s\n' "$cr_msg" | grep -v '^[[:space:]]*$' | tail -n 1)
-        cr_err="恢复失败：${cr_last:-未知错误}" ;;
+        if [ "$cr_rc" = "124" ]; then
+          cr_err="恢复失败：恢复操作超时（超过 ${cr_to} 秒未完成）已被中断，部分数据可能已写入，请检查后重试"
+        else
+          case "$cr_rc" in
+            137|143) cr_err="恢复失败：恢复进程被系统终止，部分数据可能已写入，请重试" ;;
+            *)
+              cr_last=$(printf '%s\n' "$cr_msg" | grep -v '^[[:space:]]*$' | grep -v 'plugins: Bun runtime not ready' | grep -v '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] plugins:' | tail -n 1 | sed 's/^[[:space:]]*magpie:[[:space:]]*//')
+              if [ -n "$cr_last" ]; then
+                cr_err="恢复失败：$cr_last"
+              else
+                case "$cr_msg" in
+                  *"Bun runtime not ready"*|*"downloading Bun"*)
+                    cr_err="恢复失败：插件运行环境（Bun）下载阶段卡住，恢复已中断，请检查网络后重试" ;;
+                  *)
+                    cr_err="恢复失败：未知错误" ;;
+                esac
+              fi
+              ;;
+          esac
+        fi
+        ;;
     esac
     if [ "$cr_was" = "1" ]; then
+      action_msg_set "正在重启 Magpie 服务…"
       cmd_start --no-open >/dev/null 2>&1
     fi
     save_error "$cr_err"
@@ -1363,10 +1590,20 @@ cmd_restore() {
     return 1
   fi
   if [ "$cr_was" = "1" ]; then
+    action_msg_set "正在重启 Magpie 服务…"
     cmd_start --no-open >/dev/null 2>&1
   fi
   rm -f "$ERRFILE" 2>/dev/null
   printf '恢复成功：%s\n' "$cr_name"
+  if [ "$cr_pfail_n" != "0" ]; then
+    printf '插件未安装（%s 个）：%s\n' "$cr_pfail_n" "$cr_pfail_list"
+    if [ "$cr_bun_mode" = "missing" ]; then
+      printf '说明：本机尚无 Bun 运行时，已跳过插件安装以免恢复长时间卡住；其余数据已全部恢复。\n'
+      printf '处理：联网后可在 magpie 的插件页面重新添加上述插件（或在 magpie 中开启「国内镜像」后重试）。\n'
+    else
+      printf '说明：插件安装失败（可能是网络或插件包问题）；其余数据已全部恢复，可在 magpie 插件页面重试。\n'
+    fi
+  fi
   [ -n "$cr_msg" ] && printf '%s\n' "$cr_msg"
   return 0
 }
@@ -1377,7 +1614,7 @@ cmd_remove_backup() {
     ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
   esac
   case "$rb_name" in
-    *.mpb) ;;
+    *.mpb|*.magpie-backup) ;;
     *) err "备份文件名无效"; return 1 ;;
   esac
   rb_file="$BACKUP_DIR/$rb_name"
@@ -1472,7 +1709,7 @@ cmd_import() {
   [ -n "$im_src" ] || { err "请填写备份文件路径"; return 1; }
   case "$im_src" in
     /*) ;;
-    *) err "请填写完整的文件路径，例如 /sdcard/Download/magpie.mpb"; return 1 ;;
+    *) err "请填写完整的文件路径，例如 /sdcard/Download/magpie.magpie-backup"; return 1 ;;
   esac
   case "$im_src" in
     *..*) err "文件路径无效"; return 1 ;;
@@ -1483,17 +1720,24 @@ cmd_import() {
   esac
   [ -f "$im_src" ] || { err "找不到该文件，请检查路径是否正确"; return 1; }
   [ -s "$im_src" ] || { err "文件内容为空，无法导入"; return 1; }
-  case "$(basename "$im_src" 2>/dev/null)" in
-    *.mpb) ;;
-    *) err "只能导入 .mpb 格式的 magpie 备份文件"; return 1 ;;
-  esac
   im_sz=$(file_size "$im_src")
-  if [ "$im_sz" -gt 2147483648 ]; then
+  if size_gt_2g "$im_sz"; then
     err "备份文件超过 2GB，无法导入"
     return 1
   fi
+  # 按内容校验官方备份信封格式（不依赖扩展名）：无效文件不会进入备份列表
+  if ! backup_validate "$im_src"; then
+    err "$bv_err"
+    return 1
+  fi
+  # 保留来源扩展名：官方 .magpie-backup 存为 upload-*.magpie-backup，模块 .mpb 存为 upload-*.mpb
+  im_ext=".magpie-backup"
+  case "$(basename "$im_src" 2>/dev/null)" in
+    *.mpb) im_ext=".mpb" ;;
+    *.magpie-backup) im_ext=".magpie-backup" ;;
+  esac
   im_ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
-  im_dst="$BACKUP_DIR/upload-$im_ts-$$.mpb"
+  im_dst="$BACKUP_DIR/upload-$im_ts-$$$im_ext"
   if ! cp -f "$im_src" "$im_dst" 2>/dev/null; then
     rm -f "$im_dst" 2>/dev/null
     err "导入失败：无法读取该文件，请确认路径正确且文件可读"
@@ -1504,6 +1748,104 @@ cmd_import() {
   return 0
 }
 
+# ---------- WebUI 文件选择上传 ----------
+# 管理器 WebView 的 <input type="file"> 只给页面一个 content:// 流，拿不到真实文件路径，
+# 因此由页面读取所选文件字节、按 base64 分块经 ksu.exec 传给脚本，写入模块私有临时目录
+# $TMP_DIR/upload-<token>.part；传完后校验信封格式并移入备份目录（与手动路径导入同一套校验）。
+upload_token_ok() {
+  case "$1" in ''|*..*|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#1}" -le 64 ]
+}
+
+cmd_upload_begin() {
+  ub_tok="${1:-}"
+  ensure_conf
+  upload_token_ok "$ub_tok" || { err "上传会话无效"; return 1; }
+  # 清理上次异常中断遗留的临时分块（tmp 为模块私有目录，仅当前 WebUI 使用）
+  for ub_old in "$TMP_DIR"/upload-*.part; do
+    [ -f "$ub_old" ] && rm -f "$ub_old" 2>/dev/null
+  done
+  ub_part="$TMP_DIR/upload-$ub_tok.part"
+  if ! ( umask 077; : > "$ub_part" ) 2>/dev/null; then
+    err "无法创建临时文件，请检查存储空间"
+    return 1
+  fi
+  printf '已准备接收文件\n'
+  return 0
+}
+
+cmd_upload_append() {
+  ub_tok="${1:-}"
+  ub_b64="${2:-}"
+  ensure_conf
+  upload_token_ok "$ub_tok" || { err "上传会话无效"; return 1; }
+  [ -n "$ub_b64" ] || { err "上传数据为空"; return 1; }
+  ub_part="$TMP_DIR/upload-$ub_tok.part"
+  [ -f "$ub_part" ] || { err "上传会话已失效，请重新选择文件"; return 1; }
+  ub_sz=$(file_size "$ub_part")
+  if size_gt_2g "$ub_sz"; then
+    rm -f "$ub_part" 2>/dev/null
+    err "备份文件超过 2GB，无法导入"
+    return 1
+  fi
+  if ! printf '%s' "$ub_b64" | base64 -d >> "$ub_part" 2>/dev/null; then
+    rm -f "$ub_part" 2>/dev/null
+    err "写入临时文件失败，请检查存储空间"
+    return 1
+  fi
+  return 0
+}
+
+cmd_upload_finish() {
+  ub_tok="${1:-}"
+  ub_nb64="${2:-}"
+  ensure_conf
+  upload_token_ok "$ub_tok" || { err "上传会话无效"; return 1; }
+  ub_part="$TMP_DIR/upload-$ub_tok.part"
+  [ -f "$ub_part" ] || { err "上传会话已失效，请重新选择文件"; return 1; }
+  [ -s "$ub_part" ] || { rm -f "$ub_part" 2>/dev/null; err "文件内容为空，无法导入"; return 1; }
+  ub_sz=$(file_size "$ub_part")
+  if size_gt_2g "$ub_sz"; then
+    rm -f "$ub_part" 2>/dev/null
+    err "备份文件超过 2GB，无法导入"
+    return 1
+  fi
+  if ! backup_validate "$ub_part"; then
+    rm -f "$ub_part" 2>/dev/null
+    err "$bv_err"
+    return 1
+  fi
+  # 原始文件名（base64 UTF-8）只用于判断扩展名，不参与落地文件名
+  ub_name=$(printf '%s' "$ub_nb64" | base64 -d 2>/dev/null)
+  ub_ext=".magpie-backup"
+  case "$(basename "$ub_name" 2>/dev/null)" in
+    *.mpb) ub_ext=".mpb" ;;
+    *.magpie-backup) ub_ext=".magpie-backup" ;;
+  esac
+  ub_ts=$(date +%Y%m%d-%H%M%S 2>/dev/null)
+  ub_dst="$BACKUP_DIR/upload-$ub_ts-$$$ub_ext"
+  if ! mv -f "$ub_part" "$ub_dst" 2>/dev/null; then
+    if ! cp -f "$ub_part" "$ub_dst" 2>/dev/null; then
+      rm -f "$ub_part" "$ub_dst" 2>/dev/null
+      err "导入失败：无法保存备份文件，请检查存储空间"
+      return 1
+    fi
+    rm -f "$ub_part" 2>/dev/null
+  fi
+  chmod 600 "$ub_dst" 2>/dev/null
+  printf '已导入到本机备份列表：%s（%s）\n' "$(basename "$ub_dst")" "$(fmt_size "$ub_sz")"
+  return 0
+}
+
+cmd_upload_abort() {
+  ub_tok="${1:-}"
+  if upload_token_ok "$ub_tok"; then
+    rm -f "$TMP_DIR/upload-$ub_tok.part" 2>/dev/null
+  fi
+  printf '已取消上传\n'
+  return 0
+}
+
 cmd_export() {
   ex_name="${1:-}"
   ensure_conf
@@ -1511,7 +1853,7 @@ cmd_export() {
     ''|*/*|*..*|*[!A-Za-z0-9._-]*) err "备份文件名无效"; return 1 ;;
   esac
   case "$ex_name" in
-    *.mpb) ;;
+    *.mpb|*.magpie-backup) ;;
     *) err "备份文件名无效"; return 1 ;;
   esac
   [ -f "$BACKUP_DIR/$ex_name" ] || { err "备份文件不存在：$ex_name"; return 1; }
@@ -1731,10 +2073,10 @@ magpie-ctl — Magpie 便捷模块控制脚本
   update [--force]     下载、校验并安装最新内核（仅在用户确认后调用；--force 强制重装）
   backup [口令B64]     备份配置（不传口令 = 本机快速备份）
   backup-list          列出本机备份
-  restore <文件> [口令B64]  从备份恢复
+  restore <文件> [口令B64]  从备份恢复（支持 .mpb 与官方 .magpie-backup）
   remove-backup <文件> 删除备份
-  import <路径>        导入外部 .mpb 备份到本机备份列表
-  export <文件>        导出备份到手机下载目录
+  import <路径>        校验并导入 .magpie-backup / .mpb 备份到本机备份列表（WebUI 可直接选择文件上传导入）
+  export <文件>        导出备份到手机下载目录（保留原扩展名）
   update-bg [--force]  后台下载并安装最新内核（供 WebUI 在用户确认后调用，进度见 progress）
   sync-bundled         把安装包内置的内核同步到数据目录（由 customize.sh 调用）
   set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR
@@ -1745,6 +2087,7 @@ magpie-ctl — Magpie 便捷模块控制脚本
   uninstall-clean      卸载清理（由 uninstall.sh 调用）
   wui <子命令> [参数]  供 WebUI 调用：把子命令输出编码成单行返回（含退出码），单条命令 20 秒超时兜底
                       子命令：ping status progress backup backup-list restore-bg remove-backup import export
+                              upload-begin upload-append upload-finish upload-abort
                               start-bg stop-bg restart-bg action-status open update-bg set log
                               check-update-bg check-result version
   start-bg / stop-bg / restart-bg / restore-bg  后台执行服务操作并立即返回，结果用 action-status 查询
@@ -1770,6 +2113,10 @@ wui_dispatch() {
     remove-backup) cmd_remove_backup "$@" ;;
     import) cmd_import "$@" ;;
     export) cmd_export "$@" ;;
+    upload-begin) cmd_upload_begin "$@" ;;
+    upload-append) cmd_upload_append "$@" ;;
+    upload-finish) cmd_upload_finish "$@" ;;
+    upload-abort) cmd_upload_abort "$@" ;;
     start-bg) cmd_start_bg "$@" ;;
     stop-bg) cmd_stop_bg "$@" ;;
     restart-bg) cmd_restart_bg "$@" ;;
@@ -1799,7 +2146,7 @@ cmd_wui() {
   : > "$wu_file" 2>/dev/null
   # 显式白名单 + 分发，不依赖带引号的动态函数名（部分 sh 实现不支持）
   case "$wu_sub" in
-    ping|status|progress|backup|backup-list|restore-bg|remove-backup|import|export|start-bg|stop-bg|restart-bg|action-status|open|update-bg|set|log|check-update-bg|check-result|version) wu_known=1 ;;
+    ping|status|progress|backup|backup-list|restore-bg|remove-backup|import|export|upload-begin|upload-append|upload-finish|upload-abort|start-bg|stop-bg|restart-bg|action-status|open|update-bg|set|log|check-update-bg|check-result|version) wu_known=1 ;;
     *) wu_known=0 ;;
   esac
   if [ "$wu_known" != "1" ]; then

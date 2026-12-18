@@ -192,6 +192,7 @@
   }
   .chip.ok { background: var(--ok-soft); color: var(--ok); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
+  .chip.info { background: var(--accent-soft); color: var(--accent); }
 
   /* ---------- 按钮 ---------- */
   .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
@@ -288,6 +289,7 @@
   }
   .msg.error { color: var(--danger); }
   .msg.ok { color: var(--ok); }
+  .msg.warn { color: var(--warn); }
 
   /* ---------- 表单 ---------- */
   .field { margin-top: 12px; }
@@ -296,6 +298,16 @@
     display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px;
   }
   .field .hint { font-size: 11.5px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+  .file-hidden {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; opacity: 0;
+  }
+  details.adv { margin-top: 10px; }
+  details.adv > summary {
+    cursor: pointer; font-size: 12px; color: var(--muted);
+    padding: 4px 0; user-select: none;
+  }
+  details.adv .inline { margin-top: 8px; }
   .mirror-tips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
   .mirror-tips .tip-label { font-size: 11.5px; color: var(--muted); }
   .chip-btn { border: 1px solid rgba(127, 127, 127, .30); background: transparent; color: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer; font-family: inherit; line-height: 1.4; }
@@ -540,7 +552,7 @@
     <div class="card-head">
       <h2 class="sec-title">配置备份与恢复</h2>
     </div>
-    <p class="sec-sub" style="margin:0 0 10px">备份包含 magpie 的全部配置（模型、密钥、提示词等），恢复前会自动停止服务，完成后按需重启。</p>
+    <p class="sec-sub" style="margin:0 0 10px">备份包含 magpie 的全部配置（模型、密钥、提示词等），恢复前会自动停止服务，完成后按需重启。支持官方 .magpie-backup 格式与本模块 .mpb 格式。</p>
     <div class="actions" style="margin-top:0">
       <button type="button" class="btn btn-primary btn-grow" id="btnQuickBackup">快速备份</button>
     </div>
@@ -557,14 +569,21 @@
     <div class="bk-list" id="backupList">
       <div class="empty">正在读取备份列表…</div>
     </div>
+    <div class="msg hidden" id="backupMsg"></div>
 
     <div class="divider">导入外部备份</div>
     <div class="field" style="margin-top:8px">
-      <div class="inline">
-        <input type="text" id="impPath" placeholder="/sdcard/Download/magpie.mpb" autocapitalize="off" autocomplete="off" spellcheck="false">
-        <button type="button" class="btn btn-soft" id="btnImport">导入</button>
-      </div>
-      <div class="hint">先把 .mpb 备份文件放到手机「下载」目录，再填写它的完整路径（例如 /sdcard/Download/xxx.mpb），点击「导入」后会出现在本机备份列表中，再点「恢复」即可。</div>
+      <input type="file" id="impFile" accept="*/*" class="file-hidden" tabindex="-1" aria-hidden="true">
+      <button type="button" class="btn btn-primary btn-grow" id="btnPickFile" style="width:100%">选择备份文件并导入</button>
+      <div class="hint">支持官方 .magpie-backup（magpie 设置页导出或 magpie backup 命令生成）与模块 .mpb 备份。点击上方按钮直接从手机文件选择器挑选备份文件（无需手动输入路径），导入时会先校验格式，通过后出现在上方「本机备份列表」；点该备份的「恢复」后按提示输入创建备份时设置的 Passphrase（口令）。若点击按钮没有弹出选择器，请展开下方的手动路径导入。</div>
+      <details class="adv">
+        <summary>手动填写路径导入（备用）</summary>
+        <div class="inline">
+          <input type="text" id="impPath" placeholder="/sdcard/Download/magpie.magpie-backup" autocapitalize="off" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-soft" id="btnImport">导入</button>
+        </div>
+        <div class="hint">适用于文件选择器不可用的情况：先把备份文件放到手机「下载」目录，再填写完整路径（例如 /sdcard/Download/magpie.magpie-backup）。</div>
+      </details>
     </div>
   </section>
 
@@ -922,7 +941,7 @@
   // ---------- 后台服务操作轮询 ----------
   // 启动 / 停止 / 重启 / 恢复备份在脚本侧都是后台执行（*-bg 立即返回），
   // 页面轮询 action-status 直到 DONE，避免同步 exec 长时间阻塞页面。
-  function waitAction(action, maxMs) {
+  function waitAction(action, maxMs, onTick) {
     var t0 = Date.now();
     var limit = Number(maxMs) > 0 ? Number(maxMs) : 60000;
     return new Promise(function (resolve) {
@@ -944,6 +963,9 @@
             resolve({ errno: rc, stdout: out, stderr: '' });
             return;
           }
+          if (st === 'RUNNING' && (!p.CMD || p.CMD === action) && typeof onTick === 'function') {
+            try { onTick(p); } catch (e) {}
+          }
           if (Date.now() - t0 >= limit) {
             resolve({ errno: 124, stdout: '', stderr: '操作超时，请稍后刷新查看状态' });
             return;
@@ -955,10 +977,10 @@
     });
   }
 
-  function runAction(bgArgs, action, maxMs) {
+  function runAction(bgArgs, action, maxMs, onTick) {
     return run(bgArgs).then(function (res) {
       if (res.errno !== 0) { return res; }
-      return waitAction(action, maxMs);
+      return waitAction(action, maxMs, onTick);
     });
   }
 
@@ -1056,6 +1078,7 @@
     $('btnQuickBackup').disabled = busy;
     $('btnEncBackup').disabled = busy;
     $('btnImport').disabled = busy;
+    $('btnPickFile').disabled = busy;
     if (!running) {
       $('btnRestart').classList.add('hidden');
       $('btnOpen').classList.add('hidden');
@@ -1172,6 +1195,18 @@
 
   function setUpdateMsg(text, cls) {
     var el = $('updateMsg');
+    if (!text) {
+      el.textContent = '';
+      el.className = 'msg hidden';
+      return;
+    }
+    el.textContent = text;
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+  }
+
+  function setBackupMsg(text, cls) {
+    var el = $('backupMsg');
+    if (!el) { return; }
     if (!text) {
       el.textContent = '';
       el.className = 'msg hidden';
@@ -1582,6 +1617,7 @@
 
   function typeLabel(t) {
     if (t === 'quick') { return '快速备份'; }
+    if (t === 'official') { return '官方备份'; }
     if (t === 'import') { return '外部导入'; }
     return '加密备份';
   }
@@ -1592,7 +1628,7 @@
     if (!backups.length) {
       var d = document.createElement('div');
       d.className = 'empty';
-      d.textContent = '还没有备份。点击上方「快速备份」即可保存当前的 magpie 配置。';
+      d.textContent = '还没有备份。点击上方「快速备份」即可保存当前配置，或在下方导入官方 .magpie-backup / 模块 .mpb 备份。';
       box.appendChild(d);
       return;
     }
@@ -1606,7 +1642,7 @@
       nm.className = 'bk-name';
       nm.textContent = b.name;
       var tag = document.createElement('span');
-      tag.className = 'chip ' + (b.type === 'quick' ? 'ok' : (b.type === 'import' ? 'warn' : ''));
+      tag.className = 'chip ' + (b.type === 'quick' ? 'ok' : (b.type === 'official' ? 'info' : (b.type === 'import' ? 'warn' : '')));
       tag.textContent = typeLabel(b.type);
       top.appendChild(nm);
       top.appendChild(tag);
@@ -1644,9 +1680,13 @@
     syncButtons();
     return run('backup').then(function (res) {
       if (res.errno !== 0) {
-        toast(extractError(res) || '备份失败', true);
+        var em = extractError(res) || '备份失败';
+        toast(em, true);
+        setBackupMsg(em, 'error');
       } else {
-        toast(firstLine(res.stdout) || '备份完成');
+        var okMsg = firstLine(res.stdout) || '备份完成';
+        toast(okMsg);
+        setBackupMsg(okMsg, 'ok');
       }
       return refreshBackups().then(function () {
         actionLock = false;
@@ -1668,10 +1708,13 @@
     syncButtons();
     return run('backup ' + shellQuote(b64utf8(pw))).then(function (res) {
       if (res.errno !== 0) {
-        toast(extractError(res) || '备份失败', true);
+        var em = extractError(res) || '备份失败';
+        toast(em, true);
+        setBackupMsg(em, 'error');
       } else {
         inp.value = '';
         toast('加密备份完成，请妥善保管口令');
+        setBackupMsg(firstLine(res.stdout) || '加密备份完成', 'ok');
       }
       return refreshBackups().then(function () {
         actionLock = false;
@@ -1683,8 +1726,10 @@
 
   function doRestore(b) {
     if (actionLock || progTimer) { return Promise.resolve(); }
+    var isQuick = b.type === 'quick';
+    var isOfficial = b.type === 'official';
     var ask;
-    if (b.type === 'quick') {
+    if (isQuick) {
       ask = askModal({
         title: '恢复快速备份',
         message: '将用「' + b.name + '」覆盖当前 magpie 配置，恢复期间服务会短暂停止。是否继续？',
@@ -1692,35 +1737,71 @@
       });
     } else {
       ask = askModal({
-        title: '恢复' + typeLabel(b.type),
-        message: '请输入创建该备份时设置的加密口令。口令错误将无法恢复。',
+        title: isOfficial ? '恢复官方备份' : ('恢复' + typeLabel(b.type)),
+        message: (isOfficial
+          ? '将用「' + b.name + '」覆盖当前 magpie 配置。请输入生成该官方备份时设置的备份口令（Passphrase），口令错误将无法恢复。'
+          : '将用「' + b.name + '」覆盖当前 magpie 配置。请输入创建该备份时设置的加密口令，口令错误将无法恢复。') + '恢复期间服务会短暂停止。',
         input: true,
         password: true,
-        placeholder: '备份口令',
+        placeholder: isOfficial ? '官方备份口令（Passphrase）' : '备份口令',
         confirmText: '恢复'
       });
     }
     return ask.then(function (val) {
       if (val === null) { return; }
       var pass = '';
-      if (b.type !== 'quick') {
+      if (!isQuick) {
         pass = val;
         if (!pass) { toast('口令不能为空', true); return; }
       }
       actionLock = true;
       syncButtons();
+      setBackupMsg('正在恢复「' + b.name + '」…', '');
+      var restoreT0 = Date.now();
+      var lastTickTxt = '';
+      function restoreTick(p) {
+        var stage = p.MSG_B64 ? b64decodeUtf8(p.MSG_B64).trim() : '';
+        var sec = Math.floor((Date.now() - restoreT0) / 1000);
+        if (!stage && sec < 1) { return; }
+        var txt = '正在恢复「' + b.name + '」…';
+        if (stage) { txt += '\n' + stage; }
+        txt += '\n已用 ' + sec + ' 秒，请保持页面打开；恢复完成前服务会短暂停止。';
+        if (txt !== lastTickTxt) {
+          lastTickTxt = txt;
+          setBackupMsg(txt, '');
+        }
+      }
       var args = 'restore-bg ' + shellQuote(b.name) + (pass ? ' ' + shellQuote(b64utf8(pass)) : '');
-      return runAction(args, 'restore', 90000).then(function (res) {
-        if (!res || res.errno !== 0) {
-          toast(extractError(res) || '恢复失败', true);
+      return runAction(args, 'restore', 240000, restoreTick).then(function (res) {
+        if (res && res.errno === 124) {
+          var tm = '恢复操作耗时较长，后台仍在处理\n可能正在安装插件或等待网络；请等待 1–2 分钟后重新打开页面，或在 magpie 中查看结果。';
+          toast('恢复仍在后台进行中');
+          setBackupMsg(tm, '');
+        } else if (!res || res.errno !== 0) {
+          var em = extractError(res) || '恢复失败';
+          toast(em, true);
+          setBackupMsg(em, 'error');
         } else {
-          toast(firstLine(res.stdout) || '恢复成功');
+          var out = String((res && res.stdout) || '');
+          var lines = out.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return !!x; });
+          var head = lines.length ? lines[0] : '恢复成功';
+          toast(head);
+          var details = lines.slice(1);
+          if (details.length > 12) { details = details.slice(0, 12); details.push('…'); }
+          var hasWarn = details.some(function (x) { return x.indexOf('插件未安装') === 0; });
+          setBackupMsg(details.length ? (head + '\n' + details.join('\n')) : head, hasWarn ? 'warn' : 'ok');
         }
         return refreshStatus().then(function () {
           actionLock = false;
           renderStatus();
           renderUpdate();
         });
+      }, function (err) {
+        actionLock = false;
+        syncButtons();
+        var em2 = '恢复失败：' + (err && err.message ? err.message : String(err));
+        toast(em2, true);
+        setBackupMsg(em2, 'error');
       });
     });
   }
@@ -1765,28 +1846,181 @@
     });
   }
 
+  var IMPORT_MAX_BYTES = 64 * 1024 * 1024;
+  var IMPORT_CHUNK_BYTES = 49152;
+
+  function importDoneMsg(okMsg) {
+    return okMsg + '\n下一步：在上方「本机备份列表」点击该备份的「恢复」，按提示输入口令（官方备份为 Passphrase）。';
+  }
+
+  function bytesToBase64(u8) {
+    var bin = '';
+    var step = 0x8000;
+    for (var i = 0; i < u8.length; i += step) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+
+  function readBlobSlice(blob) {
+    return new Promise(function (resolve, reject) {
+      if (blob && typeof blob.arrayBuffer === 'function') {
+        try {
+          blob.arrayBuffer().then(function (buf) { resolve(new Uint8Array(buf)); }, reject);
+          return;
+        } catch (e) {}
+      }
+      if (typeof FileReader === 'undefined') {
+        reject(new Error('当前环境不支持读取文件'));
+        return;
+      }
+      var fr = new FileReader();
+      fr.onload = function () { resolve(new Uint8Array(fr.result)); };
+      fr.onerror = function () { reject(fr.error || new Error('读取文件失败')); };
+      fr.readAsArrayBuffer(blob);
+    });
+  }
+
+  function doPickImport() {
+    if (actionLock || progTimer) { return; }
+    var f = $('impFile');
+    if (!f) { return; }
+    try { f.click(); } catch (e) {
+      toast('当前管理器不支持文件选择，请展开下方手动填写路径导入', true);
+    }
+  }
+
+  function doFileImport(file) {
+    if (actionLock || progTimer) { return Promise.resolve(); }
+    var name = (file && file.name) ? String(file.name) : 'backup.magpie-backup';
+    if (!file || !file.size) {
+      var em0 = '所选文件为空，无法导入';
+      toast(em0, true);
+      setBackupMsg(em0, 'error');
+      return Promise.resolve();
+    }
+    if (file.size > IMPORT_MAX_BYTES) {
+      var emBig = '所选文件超过 64MB，请展开下方「手动填写路径导入」导入';
+      toast(emBig, true);
+      setBackupMsg(emBig, 'error');
+      return Promise.resolve();
+    }
+    actionLock = true;
+    var btn = $('btnPickFile');
+    btn.textContent = '导入中…';
+    syncButtons();
+    var token = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, '') + 'x';
+    var tokenArg = shellQuote(token);
+    var nameArg = shellQuote(b64utf8(name));
+    var total = Math.ceil(file.size / IMPORT_CHUNK_BYTES);
+    var part = 0;
+    setBackupMsg('正在读取「' + name + '」并准备导入…', '');
+
+    function fail(msg) {
+      if (!msg) { msg = '导入失败'; }
+      toast(msg, true);
+      setBackupMsg(msg, 'error');
+    }
+
+    function cleanup(cb) {
+      return run('upload-abort ' + tokenArg).then(function () { return cb(); }, function () { return cb(); });
+    }
+
+    function finalize() {
+      return refreshBackups().then(function () {
+        actionLock = false;
+        btn.textContent = '选择备份文件并导入';
+        syncButtons();
+      });
+    }
+
+    function step() {
+      if (part >= total) {
+        setBackupMsg('正在校验「' + name + '」并保存…', '');
+        return run('upload-finish ' + tokenArg + ' ' + nameArg).then(function (res) {
+          if (res.errno !== 0) {
+            fail(extractError(res) || '导入失败');
+            return finalize();
+          }
+          var okMsg = firstLine(res.stdout) || '导入完成';
+          toast(okMsg);
+          setBackupMsg(importDoneMsg(okMsg), 'ok');
+          return finalize();
+        });
+      }
+      var start = part * IMPORT_CHUNK_BYTES;
+      var end = Math.min(file.size, start + IMPORT_CHUNK_BYTES);
+      var idx = part + 1;
+      part++;
+      return readBlobSlice(file.slice(start, end)).then(function (u8) {
+        var b64 = bytesToBase64(u8);
+        setBackupMsg('正在上传「' + name + '」… (' + idx + '/' + total + '，' + Math.round(end * 100 / file.size) + '%)', '');
+        return run('upload-append ' + tokenArg + ' ' + shellQuote(b64));
+      }).then(function (res) {
+        if (res.errno !== 0) {
+          fail(extractError(res) || '导入失败');
+          return cleanup(finalize);
+        }
+        return step();
+      });
+    }
+
+    return run('upload-begin ' + tokenArg).then(function (res) {
+      if (res.errno !== 0) {
+        fail(extractError(res) || '导入失败');
+        return finalize();
+      }
+      return step();
+    }).then(function () {}, function (err) {
+      var em = '导入失败：' + (err && err.message ? err.message : String(err));
+      fail(em);
+      return cleanup(finalize);
+    });
+  }
+
+  function onImportFileChange() {
+    var inp = $('impFile');
+    var f = inp && inp.files && inp.files[0];
+    if (!f) { return; }
+    try { inp.value = ''; } catch (e) {}
+    doFileImport(f);
+  }
+
   function doImport() {
     if (actionLock || progTimer) { return Promise.resolve(); }
     var inp = $('impPath');
     var path = inp.value.trim();
     if (!path) { toast('请填写备份文件的完整路径', true); inp.focus(); return Promise.resolve(); }
-    if (path.charAt(0) !== '/') { toast('请填写以 / 开头的完整路径，例如 /sdcard/Download/xxx.mpb', true); inp.focus(); return Promise.resolve(); }
+    if (path.charAt(0) !== '/') { toast('请填写以 / 开头的完整路径，例如 /sdcard/Download/magpie.magpie-backup', true); inp.focus(); return Promise.resolve(); }
+    if (path.indexOf('..') >= 0) { toast('文件路径无效', true); inp.focus(); return Promise.resolve(); }
     actionLock = true;
     var btn = $('btnImport');
     btn.textContent = '导入中…';
     syncButtons();
+    setBackupMsg('正在校验并导入备份文件…', '');
     return run('import ' + shellQuote(path)).then(function (res) {
       if (res.errno !== 0) {
-        toast(extractError(res) || '导入失败', true);
+        var em = extractError(res) || '导入失败';
+        toast(em, true);
+        setBackupMsg(em, 'error');
       } else {
         inp.value = '';
-        toast(firstLine(res.stdout) || '导入完成');
+        var okMsg = firstLine(res.stdout) || '导入完成';
+        toast(okMsg);
+        setBackupMsg(importDoneMsg(okMsg), 'ok');
       }
       return refreshBackups().then(function () {
         actionLock = false;
         btn.textContent = '导入';
         syncButtons();
       });
+    }, function (err) {
+      actionLock = false;
+      btn.textContent = '导入';
+      syncButtons();
+      var em2 = '导入失败：' + (err && err.message ? err.message : String(err));
+      toast(em2, true);
+      setBackupMsg(em2, 'error');
     });
   }
 
@@ -1931,6 +2165,8 @@
     $('btnQuickBackup').addEventListener('click', doQuickBackup);
     $('btnEncBackup').addEventListener('click', doEncBackup);
     $('btnImport').addEventListener('click', doImport);
+    $('btnPickFile').addEventListener('click', doPickImport);
+    $('impFile').addEventListener('change', onImportFileChange);
     $('encPass').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { doEncBackup(); }
     });
