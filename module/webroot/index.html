@@ -631,13 +631,25 @@
       </div>
       <div class="hint">下载内核、检查更新都会走该镜像（镜像不支持 GitHub API 时会自动改用其他方式获取版本）。可只填域名，保存时会自动补全 https:// 与末尾的 /；留空表示直连 GitHub。镜像失效时换一个即可。</div>
     </div>
+
+    <div class="field">
+      <label class="f-label" for="inpProxy">内核代理（可选）</label>
+      <div class="inline">
+        <input type="text" id="inpProxy" placeholder="http://127.0.0.1:7890" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-soft" id="btnSaveProxy">保存</button>
+      </div>
+      <div class="hint">填 VPN / 代理 App 的本地 HTTP 或 SOCKS 端口（如 Clash 混合端口 7890、v2rayNG 的 10809）。保存后内核及其启动的插件宿主都会走这个代理，不依赖 Android VPN 是否覆盖 root 进程；留空则跟随系统全局 HTTP 代理，未设置则直连。运行中修改会自动重启服务生效。</div>
+    </div>
   </section>
 
   <!-- 运行日志 -->
   <section class="card">
     <div class="card-head">
       <h2 class="sec-title">运行日志</h2>
-      <button type="button" class="btn btn-ghost btn-sm" id="btnLog">刷新</button>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button type="button" class="btn btn-ghost btn-sm" id="btnDiag">自检</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnLog">刷新</button>
+      </div>
     </div>
     <pre class="log" id="logBox">点击右上角「刷新」查看 magpie 最近运行日志。</pre>
   </section>
@@ -1190,6 +1202,9 @@
     }
     if (document.activeElement !== $('inpMirror')) {
       $('inpMirror').value = S.MIRROR || '';
+    }
+    if (document.activeElement !== $('inpProxy')) {
+      $('inpProxy').value = S.PROXY || '';
     }
   }
 
@@ -2104,15 +2119,89 @@
     });
   }
 
+  function saveProxy() {
+    var inp = $('inpProxy');
+    var v = String(inp.value).trim();
+    var btn = $('btnSaveProxy');
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    return run('set PROXY ' + shellQuote(v)).then(function (res) {
+      btn.disabled = false;
+      btn.textContent = '保存';
+      if (res.errno !== 0) {
+        toast(extractError(res) || '保存失败', true);
+        return refreshStatus().then(function () { renderStatus(); });
+      }
+      toast(v ? '已保存内核代理' : '已清空内核代理');
+      var out = res.stdout || '';
+      var waitP;
+      if (out.indexOf('正在重启') >= 0) {
+        actionLock = true;
+        syncButtons();
+        waitP = waitAction('restart', 90000);
+      } else {
+        waitP = Promise.resolve(null);
+      }
+      return waitP.then(function () {
+        return refreshStatus();
+      }).then(function () {
+        actionLock = false;
+        syncButtons();
+        renderStatus();
+        renderSettings();
+      });
+    });
+  }
+
   // ---------- 日志 ----------
+  // magpie 内核（Go）在 Android 上 time.Local 固定为 UTC：Go 标准库 Android 端的 initLocal()
+  // 直接 localLoc = *UTC，不读取 TZ 环境变量（time/zoneinfo_android.go），所以内核日志行首时间
+  // 比手机本地时间早 8 小时；模块自身日志由系统 date 生成（格式 YYYY-MM-DD HH:MM:SS），本来就是本地时间。
+  // 这里仅在显示时把内核行首的 “YYYY/MM/DD HH:MM:SS” 按 UTC 解析后换算为浏览器本地时区。
+  function utcLogToLocal(text) {
+    // 模块自带的 magpie-log 已把内核行首时间换算为本机时区（文件首行有 "# magpie-log:" 标记），
+    // 此时不能再换算一次，否则会重复加时区偏移。
+    if (text.indexOf('# magpie-log:') === 0 || text.indexOf('\n# magpie-log:') >= 0) {
+      return text;
+    }
+    var changed = 0;
+    var out = text.replace(/^(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2})/gm, function (all, y, mo, d, h, mi, s) {
+      var dt = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s));
+      if (isNaN(dt.getTime())) { return all; }
+      changed++;
+      function pad(n) { return (n < 10 ? '0' : '') + n; }
+      return dt.getFullYear() + '/' + pad(dt.getMonth() + 1) + '/' + pad(dt.getDate()) + ' ' +
+        pad(dt.getHours()) + ':' + pad(dt.getMinutes()) + ':' + pad(dt.getSeconds());
+    });
+    if (changed > 0) {
+      var off = -new Date().getTimezoneOffset();
+      var sign = off >= 0 ? '+' : '-';
+      var a = Math.abs(off);
+      var offTxt = 'UTC' + sign + (a / 60 < 10 ? '0' : '') + Math.floor(a / 60) + ':' + ((a % 60) < 10 ? '0' : '') + (a % 60);
+      out += '\n\n（提示：magpie 内核日志以 UTC 记录，以上 ' + changed + ' 条时间已按本机时区 ' + offTxt + ' 换算显示。）';
+    }
+    return out;
+  }
+
   function refreshLog() {
     var box = $('logBox');
     box.textContent = '正在读取日志…';
     return run('log 150').then(function (res) {
       var text = (res.stdout || '').trim();
       if (!text && res.stderr) { text = res.stderr.trim(); }
-      box.textContent = text || '暂无日志';
+      box.textContent = text ? utcLogToLocal(text) : '暂无日志';
       box.scrollTop = box.scrollHeight;
+    });
+  }
+
+  function runDiag() {
+    var box = $('logBox');
+    box.textContent = '正在自检（进程、端口、时区与本机接口）…';
+    return run('diag').then(function (res) {
+      var text = (res.stdout || '').trim();
+      if (!text && res.stderr) { text = res.stderr.trim(); }
+      box.textContent = text || '自检没有输出';
+      box.scrollTop = 0;
     });
   }
 
@@ -2182,6 +2271,7 @@
     });
     $('btnSavePort').addEventListener('click', savePort);
     $('btnSaveMirror').addEventListener('click', saveMirror);
+    $('btnSaveProxy').addEventListener('click', saveProxy);
     var mirrorChips = document.querySelectorAll('.chip-btn[data-mirror]');
     for (var mi = 0; mi < mirrorChips.length; mi++) {
       mirrorChips[mi].addEventListener('click', function () {
@@ -2195,7 +2285,11 @@
     $('inpMirror').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { saveMirror(); }
     });
+    $('inpProxy').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { saveProxy(); }
+    });
 
+    $('btnDiag').addEventListener('click', runDiag);
     $('btnLog').addEventListener('click', refreshLog);
     $('errClose').addEventListener('click', function () {
       dismissedError = S.ERROR_B64 ? b64decodeUtf8(S.ERROR_B64).trim() : '';

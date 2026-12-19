@@ -29,20 +29,21 @@
 
 ```text
 module/
-├── module.prop              # 模块信息（id=magpie_ksu，版本 v1.1.8，作者 Mubai-meng）
+├── module.prop              # 模块信息（id=magpie_ksu，版本 v1.2.1，作者 Mubai-meng）
 ├── customize.sh             # 安装脚本：架构检查、建目录、设权限、生成初始配置
 ├── action.sh                # 模块卡片「执行」按钮入口
 ├── service.sh               # 开机自启动（late_start）
 ├── uninstall.sh             # 卸载清理（停止进程并彻底删除 /data/adb/magpie 全部数据）
 ├── bin/
 │   ├── magpie-ctl           # 核心控制脚本（sh，全部子命令）
+│   ├── magpie-log           # 日志时间换算工具（Go 静态 ELF，arm64，内嵌 tzdata；启动时把内核 UTC 行首时间换算为本机时区）
 │   └── magpie               # 内置内核（magpie-cli-android-arm64，构建时自动下载；--no-bundle 构建时不存在）
 ├── kernel.version           # 内置内核版本号（与 bin/magpie 同时生成）
 └── webroot/
     └── index.html           # KSU WebUI（单文件，内嵌样式与脚本，无外部依赖）
 ```
 
-打包产物：`dist/Magpie-KSU-v1.1.8.zip`（解压即模块根目录，可直接在管理器中「从本地安装」；已内置最新内核）。
+打包产物：`dist/Magpie-KSU-v1.2.1.zip`（解压即模块根目录，可直接在管理器中「从本地安装」；已内置最新内核）。
 
 ### 运行时数据目录（模块升级不丢数据）
 
@@ -50,7 +51,7 @@ module/
 /data/adb/magpie/
 ├── magpie                   # magpie 内核二进制（magpie-cli-android-arm64）
 ├── magpie.prev              # 更新时的旧版备份（成功后自动删除）
-├── conf/module.conf         # 模块配置（AUTOSTART/AUTO_UPDATE/PAGE_PORT/GH_MIRROR/WEB_KEY/BACKUP_KEY/BACKUP_KEEP）
+├── conf/module.conf         # 模块配置（AUTOSTART/AUTO_UPDATE/PAGE_PORT/GH_MIRROR/PROXY/WEB_KEY/BACKUP_KEY/BACKUP_KEEP）
 ├── run/                     # 运行状态：magpie.pid、progress、error.txt、version、latest.json、update.lock、update.pid
 ├── logs/                    # magpie.log（上次日志 magpie.log.prev）、boot.log、auto-update.log、update.log
 ├── backups/                 # 备份文件：quick-*.mpb（快速） / enc-*.mpb（加密） / upload-*.mpb（外部导入） / upload-*.magpie-backup（官方备份导入）
@@ -70,8 +71,8 @@ module/
 ```properties
 id=magpie_ksu
 name=Magpie 便捷模块
-version=v1.1.8
-versionCode=10
+version=v1.2.1
+versionCode=13
 author=Mubai-meng
 description=面向小白的 magpie 管理器：模块卡片一键启动/停止并由浏览器打开 Web 界面；自带 KSU WebUI，支持状态查看、配置备份与恢复、内核更新（仅提示，确认后才下载）；安装包内置最新发行版内核，可直接启动。兼容 Baka-SU / KernelSU / Magisk。
 ```
@@ -107,6 +108,7 @@ restart [--open]     重启服务
 status               输出 key=value 状态（供 WebUI 使用）
 open                 在浏览器打开 magpie Web 界面
 log [行数]           查看最近日志
+diag                 手机端自检：进程/端口/时区/日志时间换算/Bun 运行时/插件宿主/系统代理/内核代理/外网连通性，并用本机 curl 实测 Web 页面与 /api/state、/api/settings、/api/plugins
 progress             查看当前任务进度（供 WebUI 使用）
 check-update [--force] [--quiet]   检查 GitHub Release 更新
 update [--force]     下载、校验并安装最新内核（仅在用户确认后调用；--force 强制重装）
@@ -118,14 +120,14 @@ restore <文件> [口令B64]  从备份恢复（支持 .mpb 与官方 .magpie-ba
 remove-backup <文件> 删除备份（.mpb / .magpie-backup）
 import <路径>        校验并导入官方 .magpie-backup / 模块 .mpb 到本机备份列表（WebUI 可直接选择文件上传导入）
 export <文件>        导出备份到手机下载目录（保留原扩展名）
-set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR
+set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR / PROXY
 init                 初始化目录与默认配置
 version              显示当前/最新内核版本
 boot-start           开机自启动入口（由 service.sh 调用）
 auto-update          开机检查更新入口（仅提示，不自动下载；由 service.sh 调用）
 uninstall-clean      卸载清理（由 uninstall.sh 调用，删除整个 /data/adb/magpie 数据目录）
 wui <子命令> [参数]  供 WebUI 调用：把子命令输出压成单行 __MPB1:<退出码>:<base64> 返回（含退出码与完整输出）；单条子命令 20 秒超时兜底
-                    子命令：ping status progress backup backup-list restore-bg remove-backup import export
+                    子命令：ping diag status progress backup backup-list restore-bg remove-backup import export
                             upload-begin upload-append upload-finish upload-abort
                             start-bg stop-bg restart-bg action-status open update-bg set log
                             check-update-bg check-result version
@@ -248,6 +250,31 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
   6. `usage` 帮助与 README 同步补充新的 `wui` 子命令与后台操作说明。
 - **验证**：`sh -n` 全脚本 + `node new Function` JS 语法通过；真实 GitHub JSON 样本验证 `latest_*` 四个字段；本机桩目录冒烟 `wui status/ping/version/action-status/start-bg/stop-bg/restart-bg/restore-bg/set PAGE_PORT` 与未知子命令、超时兜底、后台进程意外退出兜底全部符合预期；Node 仿真覆盖启动/停止/重启/恢复/改端口/检查更新/更新进度 7 条流程与同步 exec、回调、spawn 三种桥接路径。
 
+#### v1.2.1：内核代理设置（让内核与插件宿主走 VPN / 代理 App 的本地端口）、自检增强
+
+- **背景（手机实测）**：用户反馈打开 VPN 后「发现」页仍提示「无法连接 GitHub，下面是之前获取的列表」。手机 root shell 实测：
+  - `api.github.com/search/repositories?...&per_page=1` 直连 200（0.88s）、开 VPN 也 200（1.86s），`github.com` 的 DNS/TCP/TLS 均正常；
+  - 三个插件目录源返回 200 但文件 `tagged.json` 高达 11.46 MB，15 秒内都下不完：未开 VPN 时 `usemagpie.ai` 仅收到 20 KB、`cdn.jsdelivr.net` 收到 4.96 MB（约 330 KB/s，下完需约 34 秒）、`raw.githubusercontent.com` 收到 0 字节；开 VPN 时三者 15 秒分别约 0.6–1.5 MB（约 40–100 KB/s）。而内核 v0.1.6712 的 `askCatalog` 对每个目录源只给 **12 秒** 超时（`context.WithTimeout(ctx, 12*time.Second)`，上限 16 MB），按此速度必然 `context deadline exceeded`（日志里已有 `catalog: context deadline exceeded`），随后回退到 GitHub 搜索 + 逐个仓库读 `package.json`/npm，在 8 秒等待窗口内读不完，最终以旧缓存 + 报错展示。要把 11.46 MB 在 12 秒内下完需要持续约 1 MB/s（约 8 Mbps）以上，实测 VPN 线路远达不到；
+  - Android VPN（TUN）按 UID 做策略路由，KernelSU 模块以 root（uid 0）启动的 magpie 不保证被 VPN 捕获；同时内核日志 `plugin: host starts with no proxy NODE_USE_SYSTEM_CA=1`、自检「系统 HTTP 代理：未设置」说明内核未拿到任何代理设置。
+- **新增模块设置 `PROXY`（内核代理）**：`/data/adb/magpie/conf/module.conf` 新增 `PROXY=`（`ensure_conf` 自动补键），WebUI 设置卡片新增「内核代理（可选）」输入框与保存按钮，`magpie-ctl set PROXY <值>` 同步支持（`set PROXY ''` 清空即恢复直连）；支持 `http://`、`https://`、`socks5://`、`socks5h://`，只填 `host:port` 时自动补 `http://`，非法 scheme/字符/超长（>256）会被拒绝。
+- **代理环境注入**：`magpie_env()` 在启动内核（`magpie web`）和 `restore` 子进程时，将 `PROXY` 导出为 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（含小写）并设置 `NO_PROXY=127.0.0.1,localhost,::1`；`PROXY` 留空时自动跟随系统全局 HTTP 代理（`settings get global http_proxy`，`null`/`:0` 视为未设置）；两者都没有时 `unset` 掉可能从调用环境继承的代理变量，保证「留空 = 直连」。内核侧 `internal/netproxy` 与官方 `Downloads` 上下文读取这些环境变量（插件目录、GitHub API/raw、npm、Bun 下载），插件宿主（Bun / git / npm）由内核经 `EnvDownloads` 继承，因此只要指向 VPN / 代理 App 的本地端口（回环连接不受 Android VPN UID 路由影响），内核与插件的全部外网请求都会稳定走该代理；若 magpie 自身设置里填了全局代理或插件下载代理（`proxy` / `pluginProxy`），以 magpie 设置为准。修改 `PROXY` 时若服务在运行会自动在后台重启生效，WebUI 保存后轮询 `action-status` 直到重启完成。
+- **自检 `diag` 增强**：新增「内核代理（模块设置 / 跟随系统 / 未设置）」一行；读取运行中内核进程的 `/proc/<pid>/environ` 输出实际生效的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（凭据部分以 `***` 掩码），用于确认重启后代理已注入；外网 `github.com` / `registry.npmjs.org` 探测由「3 秒内下载完整个首页正文」改为 HEAD 仅测响应头（`--max-time 5`），并在配置了代理时带 `-x <代理>` 测试（输出「（经代理）」），避免再把慢速链路误判为「无法访问 GitHub」，也顺便验证代理本身是否可用。
+- **验证**：`_research/proxy_test/run.sh` 16 项全部通过（默认配置含 `PROXY=`、只填 `host:port` 规范化、`socks5://` 接受、非法 scheme/字符拒绝、`status` 输出 `PROXY=`、启动后内核环境含大小写 `HTTPS_PROXY/HTTP_PROXY/ALL_PROXY` 与 `NO_PROXY`、留空且无系统代理时不导出代理、跟随模拟系统 `http_proxy`、`socks5://` 配置生效）；`diag` 输出与掩码正常；`_research/smoke_backup/run_tests.sh` 178/0、`_research/test_upload_smoke_local.py` 51/0、`_research/test_webui.mjs` / `test_backup_webui.mjs`（19 场景）/ `test_fallback.mjs` / `test_spawn.mjs` 全部通过；`sh -n module/bin/magpie-ctl`、内联 JS `node --check` 通过。
+
+#### v1.2.0：日志时间在落盘时换算为本机时区、手机端自检（Bun / 插件宿主 / 回环接口）
+
+- **日志时间（手机端根治）**：v1.1.9 只在 WebUI 显示时换算，终端 `cat /data/adb/magpie/logs/magpie.log` 或下载日志文件看到的仍是 UTC（比本地早 8 小时）。根因是 Go 在 Android 上 `time.Local` 固定为 UTC 且忽略 `TZ`，内核自身无法修正。v1.2.0 新增 `bin/magpie-log`（Go 静态 ELF，Android arm64，内嵌 `time/tzdata`，无动态依赖），`magpie-ctl start` 把内核 stdout+stderr 经标准管道交给它，按 `getprop persist.sys.timezone`（空则回退 `date +%z`）把行首 `YYYY/MM/DD HH:MM:SS` 由 UTC 换算为本机时区后再追加到 `magpie.log`，首行写入 `# magpie-log: 行首时间已换算为本机时区（…）` 标记；工具缺失或无法执行时自动退回直写原始 UTC 日志。内核真实 PID 仍写入 `magpie.pid`，过滤进程 PID 写入 `run/logfilter.pid`，`stop` 一并清理。曾用 `mkfifo` 做中转，但 MSYS/Git Bash 的 FIFO 与原生二进制不兼容，改为 POSIX 标准管道（Android mksh 与桌面 sh 均支持）。
+- **WebUI**：`utcLogToLocal()` 检测到 `# magpie-log:` 标记时跳过二次换算（防止旧逻辑再加一次偏移）；旧日志（无标记）仍按 UTC 解析换算。运行日志卡片头新增「自检」按钮，调用 `magpie-ctl wui diag` 把手机端诊断结果直接输出到日志框。**未添加任何网络/插件提示文案**（按要求保持界面干净）。
+- **手机端自检 `magpie-ctl diag`**：输出本机时间、系统时区、内核进程、Web 端口 / 网关 3425 监听、日志时间换算是否可用、Bun 运行时缓存（`home/.cache/magpie/bun/*/magpie-bun*` 与 `data/cache/bun/*/magpie-bun*`）、`magpie-bun` 插件宿主进程、系统 HTTP 代理、外网 `github.com` / `registry.npmjs.org` 直连结果，并用手机本机 `curl` 带着 `?k=` 登录 Cookie 实测 `/`、`/api/state`、`/api/settings`、`/api/plugins` 的 HTTP 码、耗时与字节数（单项 3 秒上限，避免同步桥超时）。据此区分「内核接口没返回」「插件宿主/Bun 未就绪」「外网不可达」与「只是浏览器侧加载失败」。
+- **验证**：`magpie-log` 在 Windows 测试通过时区换算（`Asia/Shanghai`、`America/New_York`、`MAGPIE_LOG_OFFSET=+0800`、非法日期透传）；用假内核桩实测 `magpie-ctl start` 管道：`2026/12/19 01:42:08` → `# magpie-log: 行首时间已换算为本机时区（UTC+08:00）` + `2026/12/19 09:42:08`，`stop` 后无残留进程/PID/FIFO；`diag` 对本地运行实例输出完整且 `wui diag` 返回 `__MPB1:0:…`；WebUI `utcLogToLocal()` Node 测试（带标记原样返回、旧日志仍换算）通过；`sh -n`、`node --check` 通过。
+
+#### v1.1.9：日志时间按本机时区显示、去除启动探活产生的 `turned away` 日志噪声
+
+- **背景**：反馈手机浏览器里插件 / 供应商 / 设置等界面加载不出（`Failed to fetch` / `同步失败`），且日志时间 00:37–00:50 与截图 08:58 对不上。核查结论：设备上的内核已是 v0.1.6712（最新发行版）；同一版本、同配置在本地复现时 `GET /` 与 `/api/plugins`、`/api/providers`、`/api/settings`、`/api/state`、`/api/lanes`、`POST /api/sync` 全部返回 200，不是内核缺陷；模块只负责启动内核、不代理 API，问题在手机端环境（网络无法访问 GitHub / npm 导致插件宿主 Bun 下载与插件更新卡住，或浏览器 Cookie / 代理劫持 127.0.0.1）。GitHub issue 中也没有完全匹配的已知问题（最接近的 #4198 是 iOS Safari 的 CSP `connect-src`，与 Android 浏览器不同）。
+- **日志时间**：`magpie web` 用 Go `log` 输出时间；Go 标准库 Android 端的 `initLocal()` 固定 `localLoc = *UTC` 并忽略 `TZ` 环境变量（`time/zoneinfo_android.go` 中仍为 TODO），因此内核日志行首时间是 UTC，比东八区本地时间早 8 小时；模块自身日志由系统 `date` 生成，本来就是本地时间。修复放在 WebUI：读取日志时把行首 `YYYY/MM/DD HH:MM:SS` 按 UTC 解析后换算为浏览器本地时区，并在末尾标注「已按本机时区 UTC±HH:MM 换算显示」。
+- **探活日志噪声**：`magpie-ctl` 的 `port_listening()` 原先优先 `curl GET http://127.0.0.1:<端口>/`（不带 Cookie）探测端口，服务一启动就会在 `magpie.log` 留下 `magpie web: turned away / from 127.0.0.1:xxxxx: no cookie sent`（日志 00:50:01 那条即来自探活，不是浏览器故障）。现改为优先读 `/proc/net/tcp`、`/proc/net/tcp6` 的 `0A`（LISTEN）状态匹配本地端口，不发任何 HTTP 请求；仅当 `/proc/net/tcp` 不可读时才退回 curl。
+- **验证**：`sh -n` 与 JS 语法检查通过；`port_listening` 用桩 `/proc/net/tcp` 验证 LISTEN 命中、未监听、无匹配与回退路径；日志换算在 Node 中以 UTC、UTC+8、UTC-5 三个时区验证（`2026/12/19 00:37:01` → UTC+8 显示 `2026/12/19 08:37:01`）；原有备份恢复、上传、WebUI 测试回归通过；`python build.py --offline --proxy none` 重新打包 `dist/Magpie-KSU-v1.1.9.zip`（内置内核 v0.1.6649，若设备已装更新版本则仍保留现有内核）。
+
 #### v1.1.8：修复「输入口令后一直卡在恢复中 / 重进 WebUI 提示恢复失败」
 
 - **现象**：在 WebUI 输入备份口令点恢复后页面长时间停在「正在恢复…」；退出重进 WebUI 顶部横幅显示「恢复失败：2026/12/18 06:24:16 plugins: Bun runtime not ready: downloading Bun 1.4.2 to /data/adb/magpie/data/cache/bun/1.4.2/magpie-bun」，配置（settings/profiles/library 等）没有恢复。
@@ -298,6 +325,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
   - 其他 →「恢复失败：<官方最后一行错误>」
 - **恢复时的插件处理（v1.1.8）**：官方 `magpie restore` 默认会在恢复 provider 后同步下载 Bun 并安装备份中的插件（网络差时会长时间无输出甚至卡死）。模块恢复时通过 `MAGPIE_BUN` 隔离插件阶段：本机已有可用 Bun 则直接传给官方使用，安装失败只在结果中告警；本机没有 Bun 则跳过插件安装（不下载），其余配置全部正常恢复并返回成功；未安装的插件会以「插件未安装（N 个）：…」列出，之后可在 magpie 插件页面重新添加（或在 magpie 中开启「国内镜像」后重试）。
 - **镜像设置**：模块设置里的 `GH_MIRROR` 会作为 `MAGPIE_MIRRORS=1` + `MAGPIE_GITHUB_MIRROR` 传给官方内核（`magpie web` 与 `magpie restore` 子进程均生效）。
+- **代理设置（v1.2.1）**：模块设置里的 `PROXY` 会作为 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（含小写）与 `NO_PROXY=127.0.0.1,localhost,::1` 传给官方内核及其子进程（`magpie web`、插件宿主 Bun、`restore` 子进程均生效）；`PROXY` 留空时自动跟随 Android 系统全局 HTTP 代理（`settings get global http_proxy`），两者都没有则清掉继承的代理变量保持直连。详见下文 v1.2.1 说明。
 - **导出**：保留原扩展名复制到手机下载目录（`.mpb` 与 `.magpie-backup` 均可）。
 
 ### 6. `webroot/index.html`（KSU WebUI）
@@ -310,8 +338,8 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
     运行中另显示「打开 Web 界面」「重启」两个次级按钮；
   - **内核更新**：当前版本、最新版本、发布时间、安装包大小、上次检查/更新时间；「检查更新」「立即更新 / 下载内核 / 重装当前版本」；更新时显示进度条与下载字节；上次更新被中断时自动显示错误提示并允许重新更新；
   - **配置备份与恢复**：快速备份、口令加密备份、备份列表（恢复 / 导出 / 删除，支持官方 `.magpie-backup` 与模块 `.mpb`）、导入外部备份（「选择备份文件并导入」文件选择器分块上传，先校验格式再入列表；保留「手动填写路径导入（备用）」折叠入口）；官方/加密备份恢复时弹窗输入口令，操作状态与结果显示在备份卡片内；
-  - **设置**：开机自启动、开机自动检查更新（仅提示，不自动下载）、Web 端口、GitHub 加速镜像（提供 `gh-proxy.org` / `gh-proxy.com` / `fastgit.cc` / `xsadwsd.kdns.fr` 一键填入按钮）；
-  - **运行日志**：最近 150 行 `magpie.log`；
+  - **设置**：开机自启动、开机自动检查更新（仅提示，不自动下载）、Web 端口、GitHub 加速镜像（提供 `gh-proxy.org` / `gh-proxy.com` / `fastgit.cc` / `xsadwsd.kdns.fr` 一键填入按钮）、内核代理（可选，如 `http://127.0.0.1:7890`；留空跟随系统全局 HTTP 代理）；
+  - **运行日志**：最近 150 行 `magpie.log`（v1.2.0 起内核日志在落盘时已由 `magpie-log` 换算为本机时区并带 `# magpie-log:` 标记，前端不再二次换算；旧日志仍由前端按 UTC 换算并标注）；卡片头有「自检」按钮，一键输出 `magpie-ctl diag` 的手机端诊断（含内核代理与内核运行环境代理、经代理的外网 HEAD 探测）；
   - **错误提示**：顶部横幅显示最近一次失败原因，可点「知道了」关闭；操作结果以 toast 提示。
 
 ---
@@ -323,7 +351,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 | 数据目录权限 | `/data/adb/magpie` 下配置/备份/临时/家目录 700，日志与便携 data 目录 755；模块以 root 运行 |
 | 配置文件 | `module.conf` umask 077 创建并 chmod 600；内含 `WEB_KEY`、`BACKUP_KEY`（各 32 位随机 hex） |
 | 备份文件 | 创建后 chmod 600 |
-| 模块脚本 | `action.sh`、`service.sh`、`uninstall.sh`、`customize.sh`、`bin/magpie-ctl` 均 chmod 755 |
+| 模块脚本 | `action.sh`、`service.sh`、`uninstall.sh`、`customize.sh`、`bin/magpie-ctl`、`bin/magpie-log` 均 chmod 755 |
 | WebUI 文件 | `webroot/` 755，`index.html` 644；SELinux 上下文交由管理器安装时处理，不手动 `chcon` |
 | 开机自启动 | `service.sh`（KSU 自动以 `late_start` 阶段执行）等待开机完成后后台启动；可在 WebUI 设置中关闭 `AUTOSTART` |
 | 自动检查 | `AUTO_UPDATE=1` 时开机后后台检查 GitHub，24 小时内只检查一次并仅在页面提示有新版本；**不会自动下载**，用户确认后才更新（更新失败自动回滚） |
@@ -335,7 +363,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 
 ### 安装
 
-1. 将 `dist/Magpie-KSU-v1.1.8.zip` 传到手机；
+1. 将 `dist/Magpie-KSU-v1.2.1.zip` 传到手机；
 2. 打开 **Baka-SU / KernelSU 管理器 → 模块 → 从本地安装**，选择该 zip；
 3. 安装完成后**重启手机**（让 `service.sh` 生效，首次也可不重启直接点「执行」）；
 4. 在模块列表中能看到「Magpie 便捷模块」。
@@ -372,7 +400,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
   - 「导入外部备份」：支持官方备份 `.magpie-backup`（magpie 设置页导出或 `magpie backup` 命令生成）与模块 `.mpb`。直接点「选择备份文件并导入」→ 在系统文件选择器里选中备份文件，页面会自动分块上传并校验格式（非法文件会提示原因并拒绝导入）→ 上方列表出现「官方备份」或「外部导入」项 → 点该备份的「恢复」，官方/加密备份需在弹窗输入 Passphrase/口令。若管理器不支持文件选择器，可展开「手动填写路径导入（备用）」，把文件放到手机「下载」目录后填写完整路径（如 `/sdcard/Download/magpie.magpie-backup`）再点「导入」；
   - 「导出」：把备份复制到手机下载目录（保留原扩展名），便于分享或长期保存；
   - 「删除」：二次确认后删除该备份。
-- **设置**：开关「开机自启动」「开机自动检查更新」（仅提示，不自动下载）；修改 Web 端口（1024–65535，服务运行中会在后台自动重启到新端口并刷新状态）；填写 GitHub 加速镜像（可点推荐镜像按钮一键填入，或只填域名如 `gh-proxy.org`，保存时自动补全 `https://` 与末尾 `/`；留空为直连）。
+- **设置**：开关「开机自启动」「开机自动检查更新」（仅提示，不自动下载）；修改 Web 端口（1024–65535，服务运行中会在后台自动重启到新端口并刷新状态）；填写 GitHub 加速镜像（可点推荐镜像按钮一键填入，或只填域名如 `gh-proxy.org`，保存时自动补全 `https://` 与末尾 `/`；留空为直连）；填写内核代理 `PROXY`（可只填 `127.0.0.1:7890`，保存时补全 `http://`；支持 `http://` / `https://` / `socks5://`；运行中保存会自动重启服务以应用代理）。
 
 #### 推荐 GitHub 加速镜像
 
@@ -414,6 +442,9 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 | 导入提示「不是有效的 magpie 备份文件」/「备份文件不完整」 | 文件不是官方 `magpie-backup` 信封，或复制/传输中断导致截断、损坏；请重新从 magpie 设置页导出或 `magpie backup` 生成后再导入 |
 | 导入提示「该备份由更新版本的 magpie 创建」 | 该备份的格式版本高于当前内核支持的 v1–v3，先在「内核更新」升级 magpie 后再导入/恢复 |
 | 恢复官方备份提示「口令错误或备份文件已损坏」 | 官方备份恢复需要输入生成备份时设置的 Passphrase（不是 Web 访问密钥）；确认输入无误，口令遗失无法恢复 |
+| 日志里的时间比手机时间早 8 小时 | v1.2.0 起 `magpie-ctl start` 会用 `bin/magpie-log` 把内核（Go）的 UTC 行首时间在落盘时换算为手机本地时区（`magpie.log` 首行有 `# magpie-log: 行首时间已换算…` 标记），WebUI 与终端 `cat /data/adb/magpie/logs/magpie.log` 看到的都是本地时间。若首行没有该标记（旧日志、或 `magpie-log` 无法执行时的降级模式），日志仍为 UTC，WebUI 显示时会自动换算并标注；可在 WebUI 运行日志卡片点「自检」确认「日志时间换算：可用」 |
+| 手机浏览器里插件 / 供应商 / 设置等界面一直显示骨架/加载中，或提示 `Failed to fetch` / `同步失败` | 页面骨架是前端在等待 `/api/state` 等接口返回，不等于接口报错。升级到 v1.2.1 后，在模块 WebUI 运行日志卡片点「自检」（或 root shell 执行 `sh /data/adb/modules/magpie_ksu/bin/magpie-ctl diag`），把输出反馈：若「接口 状态/设置/插件」均 HTTP 200 而浏览器仍空白，则是浏览器侧问题（用带 `?k=` 的完整链接打开、保留 Cookie、检查 VPN/TUN 是否劫持 `127.0.0.1:3430/3425`）；若接口失败/超时，看「Bun 运行时 / 插件宿主进程 / 内核代理 / 外网连通性 / 日志时间换算」几行即可定位是插件宿主未就绪、代理未生效、外网不可达还是内核未响应。注意本地日志 `magpie.log` 中 `plugin: host starts with no proxy NODE_USE_SYSTEM_CA=1` 表示内核启动插件宿主时未使用代理，可在模块设置「内核代理」填写代理 App 的本地端口。 |
+| 开了 VPN，「插件 → 发现」仍提示「无法连接 GitHub，下面是之前获取的列表」 | 这不代表 `api.github.com` 不通：手机实测搜索 API 直连/VPN 均 200（0.88–1.86s）。原因是内核获取社区插件目录 `tagged.json`（约 11.5 MB）对每个源只等 12 秒，实测各源只有 40–330 KB/s，必然超时（日志 `catalog: context deadline exceeded`），随后回退逐个读 GitHub 仓库信息也因慢速/中断失败。要稳定加载需让内核走一条持续 ≥1 MB/s 的线路：① 在 VPN / 代理 App 里启用本地 HTTP 或 SOCKS 端口（如 Clash 混合端口 7890、v2rayNG 的 10809/10808），在模块 WebUI「设置 → 内核代理」填 `http://127.0.0.1:7890`（或 `socks5://127.0.0.1:10808`）并保存，服务会自动重启；也可在 magpie 自己的「设置 → 代理 → 插件下载」选自定义填同一地址（以 magpie 设置为准）。② 用 `magpie-ctl diag` 确认「内核运行环境代理」有输出、外网行显示「（经代理）」。③ 若经代理仍慢，换更快的节点/线路，或等待缓存的旧列表（失败后约 1 分钟才会重试）。Android VPN 的 TUN 按 UID 路由，不保证覆盖 root（uid 0）运行的 magpie，所以不要依赖 TUN 全局模式，优先用本地代理端口显式指定。 |
 | 浏览器没有自动打开 | 手动复制 WebUI 上的「Web 界面地址」到浏览器打开（地址内已含密钥） |
 | Web 界面要求重新输入密钥 | 密钥保存在 `/data/adb/magpie/conf/module.conf` 的 `WEB_KEY`，正常情况无需手动输入；浏览器清除登录态后用带 `?k=` 的完整地址访问即可 |
 
@@ -434,7 +465,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 仓库根目录的 `build.py` 负责「拉取最新内核 → 校验 → 打包」：
 
 ```sh
-python build.py              # 默认：下载/复用缓存的最新 arm64 内核并打包到 dist/Magpie-KSU-v1.1.8.zip
+python build.py              # 默认：下载/复用缓存的最新 arm64 内核并打包到 dist/Magpie-KSU-v1.2.1.zip
 python build.py --offline    # 离线：只用 build_cache/ 里已下载的缓存，不访问网络
 python build.py --no-bundle  # 不内置内核（安装后再在线下载）
 python build.py --proxy http://127.0.0.1:2080   # 手动指定下载代理

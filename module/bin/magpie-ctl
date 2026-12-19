@@ -47,6 +47,9 @@ case "$0" in
     ;;
 esac
 
+LOG_HELPER="$MODULE_DIR/bin/magpie-log"
+LOG_FILTER_PID="$RUN_DIR/logfilter.pid"
+
 PATH="${PATH:-/system/bin}"
 for d in /data/adb/ksu/bin /data/adb/magisk /data/adb/ap/bin /system/bin /system/xbin /vendor/bin /product/bin; do
   case ":$PATH:" in
@@ -146,6 +149,7 @@ write_default_conf() {
     echo "AUTO_UPDATE=0"
     echo "PAGE_PORT=$DEFAULT_PORT"
     echo "GH_MIRROR="
+    echo "PROXY="
     echo "WEB_KEY=$(new_key)"
     echo "BACKUP_KEY=$(new_key)"
     echo "BACKUP_KEEP=5"
@@ -159,6 +163,7 @@ load_conf() {
   AUTO_UPDATE=0
   PAGE_PORT=$DEFAULT_PORT
   GH_MIRROR=""
+  PROXY=""
   WEB_KEY=""
   BACKUP_KEY=""
   BACKUP_KEEP=5
@@ -184,19 +189,32 @@ load_conf() {
     */) ;;
     ?*) GH_MIRROR="${GH_MIRROR}/" ;;
   esac
+  # PROXY：内核及其子进程的外网代理（如 http://127.0.0.1:7890 或 socks5://127.0.0.1:10808）
+  PROXY=$(printf '%s' "$PROXY" | tr -d ' \t\r\n')
+  case "$PROXY" in
+    '') ;;
+    http://*|https://*|socks5://*|socks5h://*) ;;
+    *://*) PROXY="" ;;
+    *) PROXY="http://$PROXY" ;;
+  esac
+  case "$PROXY" in
+    *[!A-Za-z0-9:/._~%:@?=-]*) PROXY="" ;;
+  esac
+  if [ "${#PROXY}" -gt 256 ]; then PROXY=""; fi
 }
 
 ensure_conf() {
   ensure_dirs
   [ -f "$CONF" ] || write_default_conf
   changed=0
-  for key in AUTOSTART AUTO_UPDATE PAGE_PORT GH_MIRROR WEB_KEY BACKUP_KEY BACKUP_KEEP; do
+  for key in AUTOSTART AUTO_UPDATE PAGE_PORT GH_MIRROR PROXY WEB_KEY BACKUP_KEY BACKUP_KEEP; do
     if ! grep -q "^${key}=" "$CONF" 2>/dev/null; then
       case "$key" in
         AUTOSTART) printf 'AUTOSTART=1\n' >> "$CONF" ;;
         AUTO_UPDATE) printf 'AUTO_UPDATE=0\n' >> "$CONF" ;;
         PAGE_PORT) printf 'PAGE_PORT=%s\n' "$DEFAULT_PORT" >> "$CONF" ;;
         GH_MIRROR) printf 'GH_MIRROR=\n' >> "$CONF" ;;
+        PROXY) printf 'PROXY=\n' >> "$CONF" ;;
         WEB_KEY) printf 'WEB_KEY=%s\n' "$(new_key)" >> "$CONF" ;;
         BACKUP_KEY) printf 'BACKUP_KEY=%s\n' "$(new_key)" >> "$CONF" ;;
         BACKUP_KEEP) printf 'BACKUP_KEEP=5\n' >> "$CONF" ;;
@@ -224,6 +242,20 @@ set_conf_key() {
   chmod 600 "$CONF" 2>/dev/null
 }
 
+# 系统全局 HTTP 代理（部分 VPN/代理 App 会写入 settings global http_proxy）：返回 http://host:port，未设置返回空
+system_http_proxy() {
+  shp=$(settings get global http_proxy 2>/dev/null | tr -d ' \t\r\n')
+  case "$shp" in ''|null|':0'|0|'*') return 0 ;; esac
+  case "$shp" in
+    http://*|https://*|socks5://*|socks5h://*) ;;
+    *) shp="http://$shp" ;;
+  esac
+  case "$shp" in
+    *[!A-Za-z0-9:/._~%:@?=-]*) return 0 ;;
+  esac
+  printf '%s' "$shp"
+}
+
 magpie_env() {
   HOME="$HOME_DIR"
   XDG_CONFIG_HOME="$HOME_DIR/.config"
@@ -243,6 +275,21 @@ magpie_env() {
     MAGPIE_MIRRORS=1
     MAGPIE_GITHUB_MIRROR="$GH_MIRROR"
     export MAGPIE_MIRRORS MAGPIE_GITHUB_MIRROR
+  fi
+  # 模块设置了 PROXY 就用它，否则跟随系统全局 HTTP 代理；都没有则保持直连。
+  # 内核的 netproxy 与插件宿主（bun / git / npm）都会读取 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY；
+  # 指向 VPN/代理 App 的本地端口（回环连接不受 Android VPN 的 UID 路由影响），
+  # 因此不依赖 Android VPN 的 TUN 是否覆盖 root 进程（uid 0）。
+  mp_proxy="$PROXY"
+  [ -n "$mp_proxy" ] || mp_proxy=$(system_http_proxy)
+  if [ -n "$mp_proxy" ]; then
+    HTTPS_PROXY="$mp_proxy"; HTTP_PROXY="$mp_proxy"; ALL_PROXY="$mp_proxy"
+    https_proxy="$mp_proxy"; http_proxy="$mp_proxy"; all_proxy="$mp_proxy"
+    NO_PROXY="127.0.0.1,localhost,::1"; no_proxy="$NO_PROXY"
+    export HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy NO_PROXY no_proxy
+  else
+    # 未配置代理时清掉可能从调用环境继承来的代理变量，保证「留空 = 直连」
+    unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy
   fi
 }
 
@@ -270,6 +317,30 @@ write_progress() {
 log_tail() {
   [ -f "$LOG" ] || return 0
   tail -n "${1:-15}" "$LOG" 2>/dev/null | strip_ansi
+}
+
+# 日志时间换算器（模块 bin/magpie-log，Android arm64 静态小工具，内嵌 tzdata）：
+# magpie 内核是 Go 程序，Go 在 Android 上把 time.Local 固定为 UTC（time/zoneinfo_android.go 的
+# initLocal 直接 localLoc = *UTC），且忽略 TZ 环境变量，所以内核写出的日志行首时间永远是 UTC。
+# 启动服务时把内核输出（stdout+stderr）用管道交给 magpie-log，把行首 "YYYY/MM/DD HH:MM:SS"
+# 转成本机时区后再追加到 magpie.log；工具缺失或无法执行时自动退回直接写原始 UTC 日志。
+# 曾尝试用 mkfifo 做中转，但部分 sh 环境（如 Windows Git Bash / MSYS 的 FIFO）与原生二进制不兼容，
+# 改用标准管道（POSIX sh / Android mksh 均支持），不依赖 mkfifo。
+log_tz_name() {
+  ltn=$(getprop persist.sys.timezone 2>/dev/null | tr -d ' \t\r\n')
+  case "$ltn" in ''|*[!A-Za-z0-9_+/-]*) ltn="" ;; esac
+  [ "${#ltn}" -gt 64 ] && ltn=""
+  printf '%s' "$ltn"
+}
+
+log_utc_offset() {
+  lto=$(date +%z 2>/dev/null | tr -d ' \t\r\n')
+  case "$lto" in [+-][0-9][0-9][0-9][0-9]) printf '%s' "$lto" ;; *) printf '' ;; esac
+}
+
+log_filter_ok() {
+  [ -x "$LOG_HELPER" ] || return 1
+  "$LOG_HELPER" --selftest >/dev/null 2>&1
 }
 
 # ---------- 进程与端口 ----------
@@ -313,16 +384,23 @@ get_pid() {
   return 1
 }
 
+# 端口是否在监听：优先直接读 /proc/net/tcp（内核套接字表，状态 0A = LISTEN），不发 HTTP 请求。
+# 旧实现先用不带 cookie 的 curl GET / 探测，服务一启动就会在 magpie.log 留下一条
+# “magpie web: turned away / from 127.0.0.1:xxxxx: no cookie sent”，既污染日志又容易被
+# 误判成鉴权故障；只有 /proc/net/tcp 不可读时才退回 curl 探测。
 port_listening() {
-  ph=$(printf '%04X' "$1" 2>/dev/null)
+  pl_port="$1"
+  case "$pl_port" in ''|*[!0-9]*) return 1 ;; esac
+  pl_ph=$(printf '%04X' "$pl_port" 2>/dev/null)
+  if [ -n "$pl_ph" ] && [ -r /proc/net/tcp ]; then
+    grep -qi ":${pl_ph} .* 0A " /proc/net/tcp 2>/dev/null && return 0
+    grep -qi ":${pl_ph} .* 0A " /proc/net/tcp6 2>/dev/null && return 0
+    return 1
+  fi
   if have curl; then
-    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$1/" >/dev/null 2>&1; then
+    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$pl_port/" >/dev/null 2>&1; then
       return 0
     fi
-  fi
-  if [ -n "$ph" ]; then
-    grep -qi ":${ph} .* 0A " /proc/net/tcp 2>/dev/null && return 0
-    grep -qi ":${ph} .* 0A " /proc/net/tcp6 2>/dev/null && return 0
   fi
   return 1
 }
@@ -576,6 +654,8 @@ clear_update_error() {
 # ---------- 启动 / 停止 ----------
 
 classify_start_error() {
+  # 经 FIFO 转换的日志有一瞬间延迟，先等它落盘再读
+  sleep 0.3 2>/dev/null || sleep 1 2>/dev/null || true
   cs_txt=$(log_tail 25)
   case "$cs_txt" in
     *"address already in use"*|*"bind:"*)
@@ -648,14 +728,49 @@ cmd_start() {
   : > "$LOG"
   chmod 600 "$LOG" 2>/dev/null
 
-  ( magpie_env
-    if have nohup; then
-      exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-    else
-      exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-    fi
-  ) >> "$LOG" 2>&1 < /dev/null &
+  cs_helper=""
+  rm -f "$LOG_FILTER_PID" 2>/dev/null
+  if log_filter_ok; then
+    cs_tz=$(log_tz_name)
+    cs_off=$(log_utc_offset)
+    # 管道：内核 stdout+stderr -> magpie-log（换算行首时间）-> magpie.log。
+    # 后台管道的 $! 是管道最后一个进程（magpie-log）的 PID，记录到 $LOG_FILTER_PID 供 stop 清理；
+    # 内核真实 PID 随后用 all_pids（/proc cmdline 含 $BIN）找回写入 $PIDFILE。
+    ( magpie_env
+      if have nohup; then
+        exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+      else
+        exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+      fi
+    ) 2>&1 < /dev/null | (
+      export MAGPIE_LOG_TZ="$cs_tz" MAGPIE_LOG_OFFSET="$cs_off"
+      exec "$LOG_HELPER" >> "$LOG" 2>/dev/null
+    ) &
+    cs_helper=$!
+    printf '%s\n' "$cs_helper" > "$LOG_FILTER_PID" 2>/dev/null
+  else
+    ( magpie_env
+      if have nohup; then
+        exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+      else
+        exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
+      fi
+    ) >> "$LOG" 2>&1 < /dev/null &
+  fi
   cs_newpid=$!
+  if [ -n "$cs_helper" ]; then
+    cs_w=0
+    while [ "$cs_w" -lt 20 ]; do
+      cs_mp=$(all_pids | head -n 1)
+      if [ -n "$cs_mp" ]; then
+        cs_newpid=$cs_mp
+        break
+      fi
+      kill -0 "$cs_helper" 2>/dev/null || break
+      sleep 0.1 2>/dev/null || sleep 1
+      cs_w=$((cs_w + 1))
+    done
+  fi
   printf '%s\n' "$cs_newpid" > "$PIDFILE" 2>/dev/null
 
   cs_i=0
@@ -741,7 +856,18 @@ cmd_stop() {
       fi
     done
   fi
-  rm -f "$PIDFILE" "$URLFILE" 2>/dev/null
+  if [ -f "$LOG_FILTER_PID" ]; then
+    cs_lf=$(tr -d ' \r\n' < "$LOG_FILTER_PID" 2>/dev/null)
+    case "$cs_lf" in ''|*[!0-9]*) ;; *)
+      if kill -0 "$cs_lf" 2>/dev/null; then
+        kill -TERM "$cs_lf" 2>/dev/null
+        sleep 0.2 2>/dev/null || true
+        kill -KILL "$cs_lf" 2>/dev/null
+      fi
+      ;;
+    esac
+  fi
+  rm -f "$PIDFILE" "$URLFILE" "$LOG_FILTER_PID" 2>/dev/null
   write_progress IDLE "" 0 0
   [ "$cs_quiet" = "1" ] || printf 'Magpie 服务已停止\n'
   return 0
@@ -1011,6 +1137,7 @@ cmd_status() {
   printf 'AUTOSTART=%s\n' "$AUTOSTART"
   printf 'AUTO_UPDATE=%s\n' "$AUTO_UPDATE"
   printf 'MIRROR=%s\n' "$GH_MIRROR"
+  printf 'PROXY=%s\n' "$PROXY"
   printf 'PROGRESS_STATE=%s\n' "$cs_prog"
   printf 'ERROR_B64=%s\n' "$cs_errb64"
   printf 'MODULE_DIR=%s\n' "$MODULE_DIR"
@@ -1912,6 +2039,21 @@ cmd_set() {
       fi
       set_conf_key GH_MIRROR "$st_val"
       ;;
+    PROXY)
+      st_val=$(printf '%s' "$st_val" | tr -d ' \t\r\n')
+      if [ -n "$st_val" ]; then
+        case "$st_val" in
+          http://*|https://*|socks5://*|socks5h://*) ;;
+          *://*) err "代理地址需以 http://、https:// 或 socks5:// 开头"; return 1 ;;
+          *) st_val="http://$st_val" ;;
+        esac
+        case "$st_val" in
+          *[!A-Za-z0-9:/._~%:@?=-]*) err "代理地址包含不支持的字符"; return 1 ;;
+        esac
+        if [ "${#st_val}" -gt 256 ]; then err "代理地址过长"; return 1; fi
+      fi
+      set_conf_key PROXY "$st_val"
+      ;;
     *)
       err "未知设置项：$st_key"
       return 1
@@ -1923,6 +2065,13 @@ cmd_set() {
       # 重启可能耗时数秒，放到后台执行，WebUI 用 action-status 轮询结果
       action_launch restart
       printf '设置已保存，服务正在新端口重启…\n'
+      return 0
+    fi
+  fi
+  if [ "$st_key" = "PROXY" ]; then
+    if get_pid >/dev/null 2>&1; then
+      action_launch restart
+      printf '设置已保存，服务正在重启以应用代理…\n'
       return 0
     fi
   fi
@@ -2079,14 +2228,15 @@ magpie-ctl — Magpie 便捷模块控制脚本
   export <文件>        导出备份到手机下载目录（保留原扩展名）
   update-bg [--force]  后台下载并安装最新内核（供 WebUI 在用户确认后调用，进度见 progress）
   sync-bundled         把安装包内置的内核同步到数据目录（由 customize.sh 调用）
-  set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR
+  set <项> <值>        修改设置：AUTOSTART / AUTO_UPDATE / PAGE_PORT / GH_MIRROR / PROXY
   init                 初始化目录与默认配置
   version              显示当前/最新内核版本
   boot-start           开机自启动入口（由 service.sh 调用）
   auto-update          开机检查更新入口（仅提示，不自动下载；由 service.sh 调用）
   uninstall-clean      卸载清理（由 uninstall.sh 调用）
+  diag                 手机端自检：进程/端口/时区/日志换算/Bun/插件宿主/系统代理/内核代理/外网连通性，并用本机 curl 实测 /、/api/state、/api/settings、/api/plugins
   wui <子命令> [参数]  供 WebUI 调用：把子命令输出编码成单行返回（含退出码），单条命令 20 秒超时兜底
-                      子命令：ping status progress backup backup-list restore-bg remove-backup import export
+                      子命令：ping diag status progress backup backup-list restore-bg remove-backup import export
                               upload-begin upload-append upload-finish upload-abort
                               start-bg stop-bg restart-bg action-status open update-bg set log
                               check-update-bg check-result version
@@ -2105,6 +2255,7 @@ wui_dispatch() {
   [ $# -gt 0 ] && shift
   case "$wd_sub" in
     ping) cmd_ping "$@" ;;
+    diag) cmd_diag "$@" ;;
     status) cmd_status "$@" ;;
     progress) cmd_progress "$@" ;;
     backup) cmd_backup "$@" ;;
@@ -2146,7 +2297,7 @@ cmd_wui() {
   : > "$wu_file" 2>/dev/null
   # 显式白名单 + 分发，不依赖带引号的动态函数名（部分 sh 实现不支持）
   case "$wu_sub" in
-    ping|status|progress|backup|backup-list|restore-bg|remove-backup|import|export|upload-begin|upload-append|upload-finish|upload-abort|start-bg|stop-bg|restart-bg|action-status|open|update-bg|set|log|check-update-bg|check-result|version) wu_known=1 ;;
+    ping|diag|status|progress|backup|backup-list|restore-bg|remove-backup|import|export|upload-begin|upload-append|upload-finish|upload-abort|start-bg|stop-bg|restart-bg|action-status|open|update-bg|set|log|check-update-bg|check-result|version) wu_known=1 ;;
     *) wu_known=0 ;;
   esac
   if [ "$wu_known" != "1" ]; then
@@ -2174,6 +2325,142 @@ cmd_wui() {
   rm -f "$wu_file" 2>/dev/null
   case "$wu_rc" in ''|*[!0-9]*) wu_rc=1 ;; esac
   printf '__MPB1:%s:%s\n' "$wu_rc" "$wu_b64"
+  return 0
+}
+
+# 手机端自检（供模块 WebUI「自检」按钮 / `magpie-ctl diag` 调用）：直接在手机本机用 curl 访问
+# 回环 Web/API，区分「内核服务没响应」和「只是这台手机上的浏览器加载不出」。
+diag_probe() {
+  dg_name="$1"; dg_path="$2"
+  dg_out=$(curl -s -b "$dg_ck" -o "$dg_tmp/body" --connect-timeout 2 --max-time 3 -w '%{http_code} %{time_total} %{size_download}' "$dg_url$dg_path" 2>/dev/null)
+  dg_rc=$?
+  if [ "$dg_rc" -ne 0 ] || [ -z "$dg_out" ]; then
+    printf '接口 %-18s 失败（curl 退出码 %s）\n' "$dg_name" "$dg_rc"
+    return 1
+  fi
+  dg_code=${dg_out%% *}; dg_rest=${dg_out#* }
+  dg_time=${dg_rest%% *}; dg_size=${dg_rest#* }
+  printf '接口 %-18s HTTP %s，耗时 %ss，%s 字节\n' "$dg_name" "$dg_code" "$dg_time" "$dg_size"
+  case "$dg_code" in 2*) return 0 ;; *) return 1 ;; esac
+}
+
+# 手机上正在运行的插件宿主进程（magpie-bun，命令行含 magpie-bun）
+bun_host_pids() {
+  for d in /proc/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    c=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null)
+    case "$c" in *magpie-bun*) printf '%s ' "${d#/proc/}" ;; esac
+  done
+}
+
+cmd_diag() {
+  ensure_conf
+  printf '== Magpie 手机端自检 ==\n'
+  printf '本机时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+  dg_tz=$(log_tz_name)
+  [ -n "$dg_tz" ] || dg_tz=$(log_utc_offset)
+  [ -n "$dg_tz" ] || dg_tz="未知"
+  printf '系统时区：%s\n' "$dg_tz"
+  dg_pid=$(get_pid 2>/dev/null)
+  if [ -n "$dg_pid" ]; then
+    printf '内核进程：运行中（PID %s）\n' "$dg_pid"
+  else
+    printf '内核进程：未运行\n'
+  fi
+  if port_listening "$PAGE_PORT"; then
+    printf 'Web 端口 %s：监听中\n' "$PAGE_PORT"
+  else
+    printf 'Web 端口 %s：未监听\n' "$PAGE_PORT"
+  fi
+  if port_listening 3425; then
+    printf '网关端口 3425：监听中\n'
+  else
+    printf '网关端口 3425：未监听\n'
+  fi
+  if log_filter_ok; then
+    printf '日志时间换算：可用（内核日志行首时间自动换算为本机时区）\n'
+  else
+    printf '日志时间换算：不可用（日志保留内核 UTC 时间）\n'
+  fi
+  dg_buns=""
+  for dg_bp in "$HOME_DIR"/.cache/magpie/bun/*/magpie-bun* "$PORTABLE_DATA"/cache/bun/*/magpie-bun*; do
+    [ -f "$dg_bp" ] || continue
+    dg_bv=$(basename "$(dirname "$dg_bp")")
+    case "$dg_buns" in *"$dg_bv"*) continue ;; esac
+    dg_buns="${dg_buns}${dg_buns:+, }${dg_bv} ($(file_size "$dg_bp") 字节)"
+  done
+  if [ -n "$dg_buns" ]; then
+    printf 'Bun 运行时：已就绪（%s）\n' "$dg_buns"
+  else
+    printf 'Bun 运行时：未找到（依赖 Bun 的插件功能不可用）\n'
+  fi
+  dg_hp=$(bun_host_pids)
+  if [ -n "$dg_hp" ]; then
+    printf '插件宿主进程：运行中（PID %s）\n' "${dg_hp% }"
+  else
+    printf '插件宿主进程：未运行\n'
+  fi
+  dg_proxy=$(settings get global http_proxy 2>/dev/null | tr -d ' \t\r\n')
+  dg_sysp=$(system_http_proxy)
+  case "$dg_proxy" in ''|null|':0') printf '系统 HTTP 代理：未设置\n' ;; *) printf '系统 HTTP 代理：%s\n' "$dg_proxy" ;; esac
+  dg_effp=""
+  if [ -n "$PROXY" ]; then
+    dg_effp="$PROXY"
+    printf '内核代理（模块设置）：%s\n' "$PROXY"
+  elif [ -n "$dg_sysp" ]; then
+    dg_effp="$dg_sysp"
+    printf '内核代理：未单独设置，跟随系统 HTTP 代理（%s）\n' "$dg_sysp"
+  else
+    printf '内核代理：未设置（内核直连；Android VPN 的 TUN 不保证覆盖 root 进程）\n'
+  fi
+  if [ -n "$dg_pid" ] && [ -r "/proc/$dg_pid/environ" ]; then
+    dg_kerenv=$(tr '\000' '\n' < "/proc/$dg_pid/environ" 2>/dev/null | grep -iE '^(HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|https_proxy|http_proxy|all_proxy)=' | head -n 3 | sed 's#://[^/@]*@#://***@#' | tr '\n' ' ')
+    if [ -n "$dg_kerenv" ]; then
+      printf '内核运行环境代理：%s\n' "${dg_kerenv% }"
+    else
+      printf '内核运行环境代理：无（当前内核进程启动时未带代理环境变量；修改代理后需重启服务）\n'
+    fi
+  fi
+  if ! have curl; then
+    printf 'HTTP 自检：手机环境缺少 curl，跳过接口探测\n'
+    return 0
+  fi
+  for dg_host in https://github.com/ https://registry.npmjs.org/; do
+    if [ -n "$dg_effp" ]; then
+      dg_n=$(curl -s -I -o /dev/null -x "$dg_effp" --connect-timeout 3 --max-time 5 -w '%{http_code} %{time_total}' "$dg_host" 2>/dev/null)
+    else
+      dg_n=$(curl -s -I -o /dev/null --connect-timeout 3 --max-time 5 -w '%{http_code} %{time_total}' "$dg_host" 2>/dev/null)
+    fi
+    dg_nrc=$?
+    if [ "$dg_nrc" -eq 0 ] && [ -n "$dg_n" ] && [ "${dg_n%% *}" != "000" ]; then
+      printf '外网 %-28s HTTP %s，响应头耗时 %ss%s\n' "$dg_host" "${dg_n%% *}" "${dg_n#* }" "${dg_effp:+（经代理）}"
+    else
+      printf '外网 %-28s 失败（curl 退出码 %s%s）\n' "$dg_host" "$dg_nrc" "${dg_effp:+，经代理 $dg_effp}"
+    fi
+  done
+  dg_tmp="$TMP_DIR/diag.$$"
+  mkdir -p "$dg_tmp" 2>/dev/null
+  dg_ck="$dg_tmp/jar"
+  dg_url="http://127.0.0.1:$PAGE_PORT"
+  dg_page=$(curl -s -o /dev/null -c "$dg_ck" --connect-timeout 2 --max-time 3 -w '%{http_code} %{time_total}' "$dg_url/?k=$WEB_KEY" 2>/dev/null)
+  dg_rc=$?
+  if [ "$dg_rc" -ne 0 ] || [ -z "$dg_page" ]; then
+    printf '页面 /          请求失败（curl 退出码 %s）\n' "$dg_rc"
+  else
+    printf '页面 /          HTTP %s，耗时 %ss\n' "${dg_page%% *}" "${dg_page#* }"
+  fi
+  if [ -s "$dg_ck" ]; then
+    printf '登录 Cookie：已写入（magpie_web_%s）\n' "$PAGE_PORT"
+  else
+    printf '登录 Cookie：未写入，后续接口可能被拒\n'
+  fi
+  if diag_probe "状态 /api/state" "/api/state"; then
+    diag_probe "设置 /api/settings" "/api/settings" || true
+    diag_probe "插件 /api/plugins" "/api/plugins" || true
+  else
+    printf '（/api/state 未正常返回，其余接口跳过；请将以上结果与运行日志一起反馈）\n'
+  fi
+  rm -rf "$dg_tmp" 2>/dev/null
   return 0
 }
 
@@ -2271,6 +2558,7 @@ case "$cmd" in
   version) cmd_version "$@" ;;
   uninstall-clean) cmd_uninstall_clean "$@" ;;
   ping) cmd_ping "$@" ;;
+  diag) cmd_diag "$@" ;;
   wui) cmd_wui "$@" ;;
   __wui-run) wui_dispatch "$@" ;;
   __action-run) cmd_action_run "$@" ;;

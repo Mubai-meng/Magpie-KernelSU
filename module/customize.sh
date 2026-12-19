@@ -33,6 +33,7 @@ chmod 755 "$MODSRC/action.sh" "$MODSRC/service.sh" "$MODSRC/uninstall.sh" "$MODS
 if [ -d "$MODSRC/bin" ]; then
   chmod 755 "$MODSRC/bin" 2>/dev/null
   chmod 755 "$MODSRC/bin/magpie-ctl" 2>/dev/null
+  [ -f "$MODSRC/bin/magpie-log" ] && chmod 755 "$MODSRC/bin/magpie-log" 2>/dev/null
   [ -f "$MODSRC/bin/magpie" ] && chmod 755 "$MODSRC/bin/magpie" 2>/dev/null
 fi
 if [ -d "$MODSRC/webroot" ]; then

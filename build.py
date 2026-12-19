@@ -321,7 +321,7 @@ def prepare_kernel(proxy, offline):
     return tag, kernel
 
 
-EXEC_FILES = {"customize.sh", "action.sh", "service.sh", "uninstall.sh", "bin/magpie-ctl", "bin/magpie"}
+EXEC_FILES = {"customize.sh", "action.sh", "service.sh", "uninstall.sh", "bin/magpie-ctl", "bin/magpie-log", "bin/magpie"}
 
 
 def build_zip(props, kernel_path=None, tag=None):
@@ -337,7 +337,7 @@ def build_zip(props, kernel_path=None, tag=None):
 
     files = [
         "module.prop", "customize.sh", "action.sh", "service.sh", "uninstall.sh",
-        "bin/magpie-ctl", "webroot/index.html",
+        "bin/magpie-ctl", "bin/magpie-log", "webroot/index.html",
     ]
     if kernel_path:
         shutil.copyfile(kernel_path, os.path.join(MODULE, "bin/magpie"))
