@@ -59,6 +59,71 @@ for d in /data/adb/ksu/bin /data/adb/magisk /data/adb/ap/bin /system/bin /system
 done
 export PATH
 
+# ---------- 脱离管理器 App 的 cgroup（保后台核心） ----------
+# Baka-SU / KernelSU 模块 WebUI 的 root shell 走 `ksud debug su -g`，grant_root() 没有调用
+# switch_cgroups()，从 WebUI（ksu.exec / ksu.spawn / 后台操作）启动的脚本与内核会一直留在
+# 管理器 App 的 cgroup（如 /sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.procs，或 cgroup v1
+# 的 /dev/memcg/apps/...）。Android 的 PhantomProcessList 正是读取 App 的 cgroup.procs 把这些
+# 进程登记为「幽灵进程」，管理器关闭 / 回后台 / 锁屏后由 PhantomProcessReaper 清理；App 被冻结
+# 时其中的进程也会被一起冻结，表现为内核自动关闭、日志突然中断或端口无响应。
+# nohup / setsid 只改会话与信号，不改变 cgroup，因此无法避免。
+# 这里复刻 BakaSU/KernelSU ksud 的 switch_cgroups()（/acct、/dev/cg2_bpf、/sys/fs/cgroup、
+# /dev/memcg/apps），并把混合布局下单独挂载的 cgroup v1 层级（/dev/freezer、/dev/cpuctl、
+# /dev/cpuset、/dev/blkio 等）也移回各层级根 cgroup；必须在 fork 内核 / 日志过滤器之前执行，
+# 子进程会继承新的 cgroup。写失败（挂载不存在或权限不足）静默忽略，不影响原流程。
+# MAGPIE_CGROUP_PREFIX / MAGPIE_MOUNTINFO 仅供本地测试桩覆盖路径，真机无需设置。
+escape_cgroup_file() {
+  ecf_dir="$1"
+  ecf_pid="$2"
+  for ecf_f in cgroup.procs tasks; do
+    [ -e "$ecf_dir/$ecf_f" ] || continue
+    [ -w "$ecf_dir/$ecf_f" ] || continue
+    if printf '%s\n' "$ecf_pid" >> "$ecf_dir/$ecf_f" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+escape_app_cgroup() {
+  eac_pid="${1:-$$}"
+  case "$eac_pid" in ''|*[!0-9]*) eac_pid=$$ ;; esac
+  eac_px="${MAGPIE_CGROUP_PREFIX:-}"
+  # 与 ksud switch_cgroups() 一致的首选路径（cgroup v2 根 / 旧版 memcg v1）
+  for eac_dir in "$eac_px/sys/fs/cgroup" "$eac_px/acct" "$eac_px/dev/cg2_bpf"; do
+    escape_cgroup_file "$eac_dir" "$eac_pid" || true
+  done
+  case "$(getprop ro.config.per_app_memcg 2>/dev/null)" in
+    false) ;;
+    *) escape_cgroup_file "$eac_px/dev/memcg/apps" "$eac_pid" || true ;;
+  esac
+  # 混合布局：各控制器单独挂载的 cgroup v1 层级，同样移回根 cgroup（不再受 App 冻结牵连）
+  for eac_dir in "$eac_px/dev/freezer" "$eac_px/dev/cpuctl" "$eac_px/dev/cpuset" "$eac_px/dev/blkio"; do
+    escape_cgroup_file "$eac_dir" "$eac_pid" || true
+  done
+  # 再扫一遍 mountinfo，覆盖 ROM 自定义的 cgroup / cgroup2 挂载点
+  eac_mi="${MAGPIE_MOUNTINFO:-/proc/self/mountinfo}"
+  if [ -r "$eac_mi" ]; then
+    while IFS= read -r eac_line; do
+      case "$eac_line" in
+        *" - cgroup2 "*|*" - cgroup "*) ;;
+        *) continue ;;
+      esac
+      set -- $eac_line
+      eac_mp="${5:-}"
+      [ -n "$eac_mp" ] || continue
+      escape_cgroup_file "$eac_mp" "$eac_pid" || true
+    done < "$eac_mi"
+  fi
+  # 降低被 LMK 选中的概率（-1000 = 不被低内存查杀；子进程继承此值）
+  if [ -w "/proc/$eac_pid/oom_score_adj" ]; then
+    printf '%s\n' -1000 > "/proc/$eac_pid/oom_score_adj" 2>/dev/null || true
+  fi
+  return 0
+}
+
+escape_app_cgroup "$$"
+
 # ---------- 基础函数 ----------
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -686,6 +751,34 @@ cmd_init() {
   return 0
 }
 
+# 以独立会话启动内核 / 日志过滤器（仅在子 shell 内调用，exec 替换当前进程）。
+# setsid 新建会话与进程组，脱离调用者的会话（管理器关闭 / 切后台按会话或进程组清理时不会被连带）；
+# 配合入口的 escape_app_cgroup 根 cgroup 切换，解决 Android 幽灵进程清理与 App 冻结。
+detach_exec() {
+  if have setsid; then
+    if have nohup; then
+      exec setsid nohup "$@"
+    else
+      exec setsid "$@"
+    fi
+  elif have nohup; then
+    exec nohup "$@"
+  else
+    exec "$@"
+  fi
+}
+
+# 扫描本机正在运行的日志过滤器进程（cmdline 含 $LOG_HELPER）
+helper_pids() {
+  for hp_d in /proc/[0-9]*; do
+    [ -r "$hp_d/cmdline" ] || continue
+    hp_c=$(tr '\000' ' ' < "$hp_d/cmdline" 2>/dev/null)
+    case "$hp_c" in
+      *"$LOG_HELPER"*) printf '%s\n' "${hp_d#/proc/}" ;;
+    esac
+  done
+}
+
 cmd_start() {
   cs_open=1
   [ "$1" = "--no-open" ] && cs_open=0
@@ -734,27 +827,25 @@ cmd_start() {
     cs_tz=$(log_tz_name)
     cs_off=$(log_utc_offset)
     # 管道：内核 stdout+stderr -> magpie-log（换算行首时间）-> magpie.log。
+    # 两端都用 setsid 进入独立会话（内核与日志过滤器脱离管理器 App 的会话 / 进程组；否则过滤器
+    # 被系统清理后内核写日志会触发 SIGPIPE 退出），再配合脚本入口的根 cgroup 切换实现保后台。
     # 后台管道的 $! 是管道最后一个进程（magpie-log）的 PID，记录到 $LOG_FILTER_PID 供 stop 清理；
     # 内核真实 PID 随后用 all_pids（/proc cmdline 含 $BIN）找回写入 $PIDFILE。
     ( magpie_env
-      if have nohup; then
-        exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-      else
-        exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-      fi
+      detach_exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
     ) 2>&1 < /dev/null | (
       export MAGPIE_LOG_TZ="$cs_tz" MAGPIE_LOG_OFFSET="$cs_off"
-      exec "$LOG_HELPER" >> "$LOG" 2>/dev/null
+      if have setsid; then
+        exec setsid "$LOG_HELPER" >> "$LOG" 2>/dev/null
+      else
+        exec "$LOG_HELPER" >> "$LOG" 2>/dev/null
+      fi
     ) &
     cs_helper=$!
     printf '%s\n' "$cs_helper" > "$LOG_FILTER_PID" 2>/dev/null
   else
     ( magpie_env
-      if have nohup; then
-        exec nohup "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-      else
-        exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
-      fi
+      detach_exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
     ) >> "$LOG" 2>&1 < /dev/null &
   fi
   cs_newpid=$!
@@ -762,6 +853,11 @@ cmd_start() {
     cs_w=0
     while [ "$cs_w" -lt 20 ]; do
       cs_mp=$(all_pids | head -n 1)
+      cs_hp=$(helper_pids | head -n 1)
+      if [ -n "$cs_hp" ] && [ "$cs_hp" != "$cs_helper" ]; then
+        cs_helper="$cs_hp"
+        printf '%s\n' "$cs_helper" > "$LOG_FILTER_PID" 2>/dev/null
+      fi
       if [ -n "$cs_mp" ]; then
         cs_newpid=$cs_mp
         break
@@ -866,6 +962,13 @@ cmd_stop() {
       fi
       ;;
     esac
+  fi
+  # 兜底：按命令行扫描残留的日志过滤器（setsid 后其 PID 可能与 $! 不一致，或 pid 文件丢失）
+  cs_hps=$(helper_pids)
+  if [ -n "$cs_hps" ]; then
+    for p in $cs_hps; do kill -TERM "$p" 2>/dev/null; done
+    sleep 0.2 2>/dev/null || true
+    for p in $cs_hps; do kill -KILL "$p" 2>/dev/null; done
   fi
   rm -f "$PIDFILE" "$URLFILE" "$LOG_FILTER_PID" 2>/dev/null
   write_progress IDLE "" 0 0
@@ -2366,6 +2469,10 @@ cmd_diag() {
     printf '内核进程：运行中（PID %s）\n' "$dg_pid"
   else
     printf '内核进程：未运行\n'
+  fi
+  if [ -n "$dg_pid" ] && [ -r "/proc/$dg_pid/cgroup" ]; then
+    dg_cgt=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "/proc/$dg_pid/cgroup" 2>/dev/null | tr '\n' ';' | sed 's/;$//')
+    [ -n "$dg_cgt" ] && printf '内核 cgroup：%s\n' "$dg_cgt"
   fi
   if port_listening "$PAGE_PORT"; then
     printf 'Web 端口 %s：监听中\n' "$PAGE_PORT"

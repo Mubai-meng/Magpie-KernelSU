@@ -29,7 +29,7 @@
 
 ```text
 module/
-├── module.prop              # 模块信息（id=magpie_ksu，版本 v1.2.1，作者 Mubai-meng）
+├── module.prop              # 模块信息（id=magpie_ksu，版本 v1.2.2，作者 Mubai-meng）
 ├── customize.sh             # 安装脚本：架构检查、建目录、设权限、生成初始配置
 ├── action.sh                # 模块卡片「执行」按钮入口
 ├── service.sh               # 开机自启动（late_start）
@@ -43,7 +43,7 @@ module/
     └── index.html           # KSU WebUI（单文件，内嵌样式与脚本，无外部依赖）
 ```
 
-打包产物：`dist/Magpie-KSU-v1.2.1.zip`（解压即模块根目录，可直接在管理器中「从本地安装」；已内置最新内核）。
+打包产物：`dist/Magpie-KSU-v1.2.2.zip`（解压即模块根目录，可直接在管理器中「从本地安装」；已内置最新内核）。
 
 ### 运行时数据目录（模块升级不丢数据）
 
@@ -71,8 +71,8 @@ module/
 ```properties
 id=magpie_ksu
 name=Magpie 便捷模块
-version=v1.2.1
-versionCode=13
+version=v1.2.2
+versionCode=14
 author=Mubai-meng
 description=面向小白的 magpie 管理器：模块卡片一键启动/停止并由浏览器打开 Web 界面；自带 KSU WebUI，支持状态查看、配置备份与恢复、内核更新（仅提示，确认后才下载）；安装包内置最新发行版内核，可直接启动。兼容 Baka-SU / KernelSU / Magisk。
 ```
@@ -108,7 +108,7 @@ restart [--open]     重启服务
 status               输出 key=value 状态（供 WebUI 使用）
 open                 在浏览器打开 magpie Web 界面
 log [行数]           查看最近日志
-diag                 手机端自检：进程/端口/时区/日志时间换算/Bun 运行时/插件宿主/系统代理/内核代理/外网连通性，并用本机 curl 实测 Web 页面与 /api/state、/api/settings、/api/plugins
+diag                 手机端自检：进程/内核 cgroup/端口/时区/日志时间换算/Bun 运行时/插件宿主/系统代理/内核代理/外网连通性，并用本机 curl 实测 Web 页面与 /api/state、/api/settings、/api/plugins
 progress             查看当前任务进度（供 WebUI 使用）
 check-update [--force] [--quiet]   检查 GitHub Release 更新
 update [--force]     下载、校验并安装最新内核（仅在用户确认后调用；--force 强制重装）
@@ -153,7 +153,8 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 
 - 使用官方 `magpie-cli-android-arm64`（nogui 构建），同进程同时提供 Web 页面（默认 `127.0.0.1:3430`）与 AI 网关（`http://127.0.0.1:3425`，即 `--gateway`）；
 - `MAGPIE_WEB_KEY` 固定后，浏览器登录状态可跨重启保持；页面地址为 `http://127.0.0.1:<端口>/?k=<WEB_KEY>`；
-- 启动后轮询端口是否监听（最长 30 秒），失败时根据日志关键词归类错误并写入 `run/error.txt`。
+- 启动后轮询端口是否监听（最长 30 秒），失败时根据日志关键词归类错误并写入 `run/error.txt`；
+- **保后台（v1.2.2）**：`magpie-ctl` 入口先把自身移出管理器 App 的 cgroup（复刻 ksud `switch_cgroups()` 移到 `/sys/fs/cgroup`、`/acct`、`/dev/cg2_bpf`、`/dev/memcg/apps` 等根 cgroup，并把 `/dev/freezer`、`/dev/cpuctl`、`/dev/cpuset`、`/dev/blkio` 与 mountinfo 里其它 cgroup 挂载一并移回根），再把 `oom_score_adj` 设为 -1000；内核与 `magpie-log` 均以 `setsid` 新建会话启动。这样从 WebUI（`ksud debug su -g` 未切换 cgroup）或模块卡片启动的服务都不再位于管理器 App 的 `cgroup.procs` 里，不会被 Android `PhantomProcessList` / `PhantomProcessReaper` 当幽灵进程清理，也不会随 App 冻结而冻结。
 
 #### 内核更新流程
 
@@ -249,6 +250,20 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
   5. WebUI 的启动 / 停止 / 重启 / 恢复备份改为 `runAction(...)`：先调 `*-bg` 立即返回，再每 800ms 轮询 `action-status`（启动最多 60 秒、停止 30 秒、重启/恢复/改端口重启 90 秒），按钮期间保持禁用与「正在…」文案，完成后刷新状态；服务运行时修改端口改为保存后在后台重启到新端口并自动等待刷新；
   6. `usage` 帮助与 README 同步补充新的 `wui` 子命令与后台操作说明。
 - **验证**：`sh -n` 全脚本 + `node new Function` JS 语法通过；真实 GitHub JSON 样本验证 `latest_*` 四个字段；本机桩目录冒烟 `wui status/ping/version/action-status/start-bg/stop-bg/restart-bg/restore-bg/set PAGE_PORT` 与未知子命令、超时兜底、后台进程意外退出兜底全部符合预期；Node 仿真覆盖启动/停止/重启/恢复/改端口/检查更新/更新进度 7 条流程与同步 exec、回调、spawn 三种桥接路径。
+
+#### v1.2.2：修复管理器关闭 / 切后台 / 锁屏后内核被系统清理或冻结（保后台）
+
+- **现象**：启动后只要关闭 Baka-SU、退回桌面、锁屏，过一会儿 magpie 内核就自动退出或端口无响应；`magpie.log` 停在某一时刻，没有任何退出/报错日志（像是被系统直接杀掉或冻结）。
+- **真机日志证据**（用户回传的 Baka-SU v4.2.0-rc3 / OnePlus PLK110 / Android 17 / OxygenOS 17 日志）：
+  - `ActivityManager: Process PhantomProcessRecord {… 26265:12121:magpie/0} died`，同一时段还有 `sh/0`、`timeout/0` 的 PhantomProcessRecord 被杀；紧接着 `init: Untracked process (pid: 26265 name: (magpie) ppid: 1 …) received SIGTERM`。也就是 magpie 被 Android 的幽灵进程清理器（`PhantomProcessReaper`）当成管理器 App 的子进程杀掉了；
+  - 此前 `libprocessgroup: AddTidToCgroup failed to write '26265'; path=foreground; process: Permission denied`：系统仍把 magpie 当作管理器 App 的附属进程管理，但因为它是 root 进程搬不动。
+- **根因**：Baka-SU / KernelSU 的 `ksud` 在 `root_shell()`（普通 `su -c`）与模块 `action.sh`（`exec_script`）路径都会调用 `switch_cgroups()` 把进程移出 App cgroup，但 WebUI 走的是 `ksud debug su -g` → `grant_root()`，该路径**没有调用 `switch_cgroups()`**（上游 KernelSU-Next issue #1180，Baka-SU 同样存在）。因此从模块 WebUI（`ksu.exec` / 后台 `start-bg` 等）启动的整个进程树都留在管理器 App 的 `cgroup.procs` 里（`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>/cgroup.procs` 及 v1 的 `/dev/freezer`、`/dev/memcg/apps` 等）。Android 的 `PhantomProcessList` 直接读取 App 的 `cgroup.procs` 登记幽灵进程，管理器一关/切后台/锁屏且缓存后即清理；App 被冻结时其中的进程也会被一起冻结。`nohup`、`setsid` 只改信号与会话，改不了 cgroup，所以单独用它们无效。
+- **修复（模块侧自保，不依赖管理器版本）**：
+  1. `magpie-ctl` 入口新增 `escape_app_cgroup()`：在任何 fork 之前把当前脚本进程（`$$`，子进程自动继承）移回各 cgroup 层级的根 cgroup——先按 ksud 的 `switch_cgroups()` 写 `/sys/fs/cgroup`、`/acct`、`/dev/cg2_bpf`、`/dev/memcg/apps`（受 `ro.config.per_app_memcg` 控制）；再把本机存在的混合布局 cgroup v1 层级 `/dev/freezer`、`/dev/cpuctl`、`/dev/cpuset`、`/dev/blkio` 一并写根 `cgroup.procs`（无则退 `tasks`）；最后解析 `/proc/self/mountinfo` 覆盖 ROM 自定义的 cgroup/cgroup2 挂载点。任何一步失败都静默忽略，不影响原流程；
+  2. 同一函数把 `oom_score_adj` 设为 `-1000`（子进程继承），避免 root 内核进程被 LMK 选中；
+  3. `cmd_start()` 启动内核与日志过滤器时，两端分别 `setsid` 进入独立会话/进程组（新增 `detach_exec()`，无 `setsid` 时回退 `nohup`），不再与管理器 App 共享会话/进程组；`helper_pids()` 扫描 `/proc` 找回真实的 `magpie-log` PID（`setsid` 后可能与 `$!` 不同），`stop` 时一并兜底清理，避免过滤器被清理后内核写日志触发 SIGPIPE；
+  4. `magpie-ctl diag` 新增「内核 cgroup：…」一行，自检时可直接确认运行中的内核是否已脱离 App cgroup（应为 `0::/` 等根路径，而不是 `…/apps/uid_…/pid_…`）。
+- **验证**：本地桩测试 `_research/cgroup_test/run.sh` 覆盖 cgroup 切换（组合根、v1 各层、`tasks` 回退、mountinfo 自定义挂载点、`per_app_memcg=false` 跳过 memcg、命令行 `version` 等子命令也会执行迁移）与 `cmd_start` 在 `setsid`/无 `setsid` 两种环境下 PID 记录、日志管道、`stop` 清理；`sh -n module/bin/magpie-ctl` 通过；`_research/proxy_test/run.sh` 16 项、`_research/smoke_backup/run_tests.sh` 178 项、`_research/test_upload_smoke_local.py` 51 项、Node WebUI 回归（`test_webui.mjs` / `test_backup_webui.mjs` / `test_fallback.mjs` / `test_spawn.mjs`）全部通过；`python build.py --offline --proxy none` 产出 `dist/Magpie-KSU-v1.2.2.zip`。
 
 #### v1.2.1：内核代理设置（让内核与插件宿主走 VPN / 代理 App 的本地端口）、自检增强
 
@@ -363,7 +378,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 
 ### 安装
 
-1. 将 `dist/Magpie-KSU-v1.2.1.zip` 传到手机；
+1. 将 `dist/Magpie-KSU-v1.2.2.zip` 传到手机；
 2. 打开 **Baka-SU / KernelSU 管理器 → 模块 → 从本地安装**，选择该 zip；
 3. 安装完成后**重启手机**（让 `service.sh` 生效，首次也可不重启直接点「执行」）；
 4. 在模块列表中能看到「Magpie 便捷模块」。
@@ -429,7 +444,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 | 「检查更新」转圈很久 / 超时 | v1.1.4 改为后台检查 + 轮询，最长约 3.5 分钟；网络慢时在「设置」里选一个可用的 GitHub 加速镜像后重试 |
 | 启动后想停止服务 | 运行中主按钮会变成「停止服务」，再点一次即停止（同一按钮循环切换）；「打开 Web 界面」在旁边的独立按钮里 |
 | 提示「已有更新任务正在进行」 | 说明后台更新确实在跑，等进度条走完即可；若进程已不存在，脚本会校验 PID 并自动清理残留锁 |
-| 启动失败：端口已被占用 | 设置里换一个端口（如 3431）保存即可，服务会自动重启到新端口 |
+| 关闭 Baka-SU / 切后台 / 锁屏后服务停止、日志突然中断或端口打不开 | v1.2.2 已修复：从 WebUI 启动的内核原先会留在管理器 App 的 cgroup 里，被 Android `PhantomProcessReaper` 当幽灵进程杀掉（App 缓存冻结时也会被冻结）。v1.2.2 起 `magpie-ctl` 启动时先把进程树移出 App cgroup 并在新会话（`setsid`）中运行内核与日志过滤器；升级模块并重启服务后生效。可在 WebUI 运行日志卡片点「自检」确认「内核 cgroup」为 `0::/`（或各层级根 cgroup）而非 `…/apps/uid_…/pid_…` |
 | 启动失败：内核缺失或损坏 | 在「内核更新」点「重装当前版本」重新下载 |
 | 输入口令后一直停在「正在恢复…」/ 重进 WebUI 提示「恢复失败：…plugins: Bun runtime not ready…」 | v1.1.8 已修复：旧版恢复时官方内核会同步从 GitHub 下载 Bun 运行环境（无进度输出），网络慢时长时间卡住并被系统清理，导致恢复半途失败、只恢复了一部分数据。升级到 v1.1.8 后恢复会跳过 Bun 下载（无 Bun 时仅跳过插件安装并在结果里列出未安装插件），其余配置正常恢复；升级后请**重新对同一份备份点一次「恢复」**，把上次半完成状态补齐 |
 | 恢复成功但提示「插件未安装（N 个）」 | 其他数据已全部恢复；本机暂无 Bun 运行时（或插件安装失败）。恢复服务/联网后，在 magpie 的插件页面重新添加列出的插件；若用「国内镜像」可在 magpie 设置中开启后再试 |
@@ -443,7 +458,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 | 导入提示「该备份由更新版本的 magpie 创建」 | 该备份的格式版本高于当前内核支持的 v1–v3，先在「内核更新」升级 magpie 后再导入/恢复 |
 | 恢复官方备份提示「口令错误或备份文件已损坏」 | 官方备份恢复需要输入生成备份时设置的 Passphrase（不是 Web 访问密钥）；确认输入无误，口令遗失无法恢复 |
 | 日志里的时间比手机时间早 8 小时 | v1.2.0 起 `magpie-ctl start` 会用 `bin/magpie-log` 把内核（Go）的 UTC 行首时间在落盘时换算为手机本地时区（`magpie.log` 首行有 `# magpie-log: 行首时间已换算…` 标记），WebUI 与终端 `cat /data/adb/magpie/logs/magpie.log` 看到的都是本地时间。若首行没有该标记（旧日志、或 `magpie-log` 无法执行时的降级模式），日志仍为 UTC，WebUI 显示时会自动换算并标注；可在 WebUI 运行日志卡片点「自检」确认「日志时间换算：可用」 |
-| 手机浏览器里插件 / 供应商 / 设置等界面一直显示骨架/加载中，或提示 `Failed to fetch` / `同步失败` | 页面骨架是前端在等待 `/api/state` 等接口返回，不等于接口报错。升级到 v1.2.1 后，在模块 WebUI 运行日志卡片点「自检」（或 root shell 执行 `sh /data/adb/modules/magpie_ksu/bin/magpie-ctl diag`），把输出反馈：若「接口 状态/设置/插件」均 HTTP 200 而浏览器仍空白，则是浏览器侧问题（用带 `?k=` 的完整链接打开、保留 Cookie、检查 VPN/TUN 是否劫持 `127.0.0.1:3430/3425`）；若接口失败/超时，看「Bun 运行时 / 插件宿主进程 / 内核代理 / 外网连通性 / 日志时间换算」几行即可定位是插件宿主未就绪、代理未生效、外网不可达还是内核未响应。注意本地日志 `magpie.log` 中 `plugin: host starts with no proxy NODE_USE_SYSTEM_CA=1` 表示内核启动插件宿主时未使用代理，可在模块设置「内核代理」填写代理 App 的本地端口。 |
+| 手机浏览器里插件 / 供应商 / 设置等界面一直显示骨架/加载中，或提示 `Failed to fetch` / `同步失败` | 页面骨架是前端在等待 `/api/state` 等接口返回，不等于接口报错。升级到 v1.2.1 后，在模块 WebUI 运行日志卡片点「自检」（或 root shell 执行 `sh /data/adb/modules/magpie_ksu/bin/magpie-ctl diag`），把输出反馈：若「接口 状态/设置/插件」均 HTTP 200 而浏览器仍空白，则是浏览器侧问题（用带 `?k=` 的完整链接打开、保留 Cookie、检查 VPN/TUN 是否劫持 `127.0.0.1:3430/3425`）；若接口失败/超时，看「Bun 运行时 / 插件宿主进程 / 内核代理 / 外网连通性 / 日志时间换算 / 内核 cgroup」几行即可定位是插件宿主未就绪、代理未生效、外网不可达还是内核未响应。注意本地日志 `magpie.log` 中 `plugin: host starts with no proxy NODE_USE_SYSTEM_CA=1` 表示内核启动插件宿主时未使用代理，可在模块设置「内核代理」填写代理 App 的本地端口。 |
 | 开了 VPN，「插件 → 发现」仍提示「无法连接 GitHub，下面是之前获取的列表」 | 这不代表 `api.github.com` 不通：手机实测搜索 API 直连/VPN 均 200（0.88–1.86s）。原因是内核获取社区插件目录 `tagged.json`（约 11.5 MB）对每个源只等 12 秒，实测各源只有 40–330 KB/s，必然超时（日志 `catalog: context deadline exceeded`），随后回退逐个读 GitHub 仓库信息也因慢速/中断失败。要稳定加载需让内核走一条持续 ≥1 MB/s 的线路：① 在 VPN / 代理 App 里启用本地 HTTP 或 SOCKS 端口（如 Clash 混合端口 7890、v2rayNG 的 10809/10808），在模块 WebUI「设置 → 内核代理」填 `http://127.0.0.1:7890`（或 `socks5://127.0.0.1:10808`）并保存，服务会自动重启；也可在 magpie 自己的「设置 → 代理 → 插件下载」选自定义填同一地址（以 magpie 设置为准）。② 用 `magpie-ctl diag` 确认「内核运行环境代理」有输出、外网行显示「（经代理）」。③ 若经代理仍慢，换更快的节点/线路，或等待缓存的旧列表（失败后约 1 分钟才会重试）。Android VPN 的 TUN 按 UID 路由，不保证覆盖 root（uid 0）运行的 magpie，所以不要依赖 TUN 全局模式，优先用本地代理端口显式指定。 |
 | 浏览器没有自动打开 | 手动复制 WebUI 上的「Web 界面地址」到浏览器打开（地址内已含密钥） |
 | Web 界面要求重新输入密钥 | 密钥保存在 `/data/adb/magpie/conf/module.conf` 的 `WEB_KEY`，正常情况无需手动输入；浏览器清除登录态后用带 `?k=` 的完整地址访问即可 |
@@ -465,7 +480,7 @@ exec "$BIN" web --no-open --gateway --addr "127.0.0.1:$PAGE_PORT"
 仓库根目录的 `build.py` 负责「拉取最新内核 → 校验 → 打包」：
 
 ```sh
-python build.py              # 默认：下载/复用缓存的最新 arm64 内核并打包到 dist/Magpie-KSU-v1.2.1.zip
+python build.py              # 默认：下载/复用缓存的最新 arm64 内核并打包到 dist/Magpie-KSU-v1.2.2.zip
 python build.py --offline    # 离线：只用 build_cache/ 里已下载的缓存，不访问网络
 python build.py --no-bundle  # 不内置内核（安装后再在线下载）
 python build.py --proxy http://127.0.0.1:2080   # 手动指定下载代理
